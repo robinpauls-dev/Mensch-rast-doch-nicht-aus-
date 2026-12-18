@@ -6,12 +6,14 @@
 <meta name="theme-color" content="#111827">
 <title>Mensch Rast doch nicht aus!</title>
 <style>
-:root{color-scheme:dark;--bg:#111827;--panel:#1f2937;--line:#374151;--gold:#fbbf24;--muted:#9ca3af}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#26364d,#0b1020 65%);color:#f9fafb;font-family:system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
+:root{color-scheme:dark;--bg:#111827;--panel:#1f2937;--line:#475569;--gold:#fbbf24;--muted:#cbd5e1}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 50% 0%,#334b70 0%,#111827 48%,#080d18 100%);color:#f8fafc;font-family:system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
 header{padding:14px 18px;text-align:center}h1{font-size:clamp(1.35rem,4vw,2.1rem);margin:4px 0;color:#fde68a;text-shadow:0 3px 0 #78350f}header p{margin:0;color:#cbd5e1;font-size:.9rem}
-main{width:min(1200px,100%);margin:auto;padding:10px;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px}
-#stage{position:relative;min-height:420px;height:min(70vh,720px);background:linear-gradient(145deg,#172554,#0f172a);border:1px solid #475569;border-radius:18px;overflow:hidden;box-shadow:0 18px 50px #0008}
-#game{width:100%;height:100%;display:block}aside{display:flex;flex-direction:column;gap:10px}.panel{background:#1f2937eF;border:1px solid #475569;border-radius:16px;padding:14px;box-shadow:0 8px 25px #0003}
+main{width:min(1400px,100%);margin:auto;padding:10px;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px}
+#stage{position:relative;min-height:420px;height:min(72vh,820px);background:radial-gradient(ellipse at center,#263c5e,#0b1222 72%);border:1px solid #64748b;border-radius:18px;overflow:hidden;box-shadow:0 18px 50px #0009}
+#game{width:100%;height:100%;display:block;touch-action:pan-y}
+aside{display:flex;flex-direction:column;gap:10px}.panel{background:#1f2937f2;border:1px solid #475569;border-radius:16px;padding:14px;box-shadow:0 8px 25px #0005}
 .panel h2{font-size:1rem;margin:0 0 10px;color:#fde68a}.row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:7px 0}.muted{color:var(--muted);font-size:.85rem}
 button,select,input{font:inherit;border-radius:10px;border:1px solid #64748b;padding:10px;background:#334155;color:white}
 button{cursor:pointer;font-weight:700}button:disabled{opacity:.4;cursor:not-allowed}.primary{background:linear-gradient(#fbbf24,#d97706);color:#211400;border:0}.wide{width:100%;margin-top:7px}
@@ -21,12 +23,12 @@ button{cursor:pointer;font-weight:700}button:disabled{opacity:.4;cursor:not-allo
 .lobbybox h2{margin-top:0;color:#fde68a}.field{display:grid;gap:5px;margin:10px 0}.field label{font-size:.85rem;color:#cbd5e1}
 #playerSetup{display:grid;gap:8px}.setuprow{display:grid;grid-template-columns:1fr 105px;gap:7px}
 #notice{font-size:.8rem;color:#cbd5e1;margin-top:8px;min-height:2em}
-@media(max-width:760px){main{grid-template-columns:1fr}#stage{height:56vh;min-height:340px}aside{display:grid;grid-template-columns:1fr 1fr}.panel:first-child{grid-column:1/-1}}
-@media(max-width:420px){aside{grid-template-columns:1fr}#stage{height:52vh}}
+@media(max-width:760px){main{grid-template-columns:1fr}#stage{height:58vh;min-height:360px}aside{display:grid;grid-template-columns:1fr 1fr}.panel:first-child{grid-column:1/-1}}
+@media(max-width:420px){aside{grid-template-columns:1fr}#stage{height:54vh;min-height:340px}}
 </style>
 </head>
 <body>
-<header><h1>Mensch Rast doch nicht aus!</h1><p>Das neue 3D-Partybrettspiel · Entwicklungsstand 1</p></header>
+<header><h1>Mensch Rast doch nicht aus!</h1><p>Das neue 3D-Partybrettspiel · Entwicklungsstand 2</p></header>
 <main>
 <section id="stage">
 <canvas id="game"></canvas>
@@ -46,7 +48,7 @@ button{cursor:pointer;font-weight:700}button:disabled{opacity:.4;cursor:not-allo
 <div class="row"><span class="muted">Würfelergebnis</span><strong id="diceValue">–</strong></div>
 <button class="primary wide" id="roll" disabled>🎲 Würfeln</button>
 <button class="wide" id="endTurn" disabled>Zug beenden</button>
-<p class="muted">Hinweis: Dies ist die erste technische Basis. Noch nicht implementiert sind Sonderfelder, Extras, Pakete, Glücksrad und Online-Synchronisierung.</p>
+<p class="muted">Dies ist die technische Basis. Sonderfelder, Extras, Pakete, Glücksrad und Online-Synchronisierung folgen in weiteren Entwicklungsschritten.</p>
 </div>
 <div class="panel"><h2>Spieler</h2><div id="players"></div></div>
 <div class="panel"><h2>Regelstatus</h2><div class="muted">Lokaler Spielmodus · 4 Figuren pro Spieler · 6 zum Ausrücken · zusätzliche Würfe bei einer 6.</div></div>
@@ -55,58 +57,56 @@ button{cursor:pointer;font-weight:700}button:disabled{opacity:.4;cursor:not-allo
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const COLORS = [
+const COLORS=[
  {name:'Rot',hex:0xef4444},{name:'Blau',hex:0x3b82f6},{name:'Grün',hex:0x22c55e},{name:'Gelb',hex:0xfacc15},
  {name:'Lila',hex:0xa855f7},{name:'Orange',hex:0xf97316},{name:'Türkis',hex:0x14b8a6},{name:'Pink',hex:0xec4899}
 ];
 const canvas=document.querySelector('#game');
-const scene=new THREE.Scene(); scene.background=new THREE.Color(0x101a2d);
-const camera=new THREE.PerspectiveCamera(42,1,.1,100); camera.position.set(0,17,19); camera.lookAt(0,0,0);
-const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-scene.add(new THREE.HemisphereLight(0xdbeafe,0x334155,2));
-const light=new THREE.DirectionalLight(0xffffff,2.4); light.position.set(-7,14,9); light.castShadow=true; scene.add(light);
-const board=new THREE.Group(); scene.add(board);
-const mat=(color,roughness=.72)=>new THREE.MeshStandardMaterial({color,roughness});
-const base=new THREE.Mesh(new THREE.CylinderGeometry(8.7,8.7,.55,8),mat(0x334155));base.position.y=-.35;base.receiveShadow=true;board.add(base);
-const top=new THREE.Mesh(new THREE.CylinderGeometry(8.45,8.45,.18,8),mat(0xe2e8f0));top.position.y=-.02;top.receiveShadow=true;board.add(top);
-const tileGeo=new THREE.BoxGeometry(.78,.16,.78);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x101a2d);
+const camera=new THREE.PerspectiveCamera(39,1,.1,100);camera.position.set(0,18,21);camera.lookAt(0,0,0);
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2.5));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.18;
+scene.add(new THREE.HemisphereLight(0xe8f2ff,0x35415a,2.1));
+const light=new THREE.DirectionalLight(0xffffff,3.0);light.position.set(-8,16,10);light.castShadow=true;light.shadow.mapSize.set(2048,2048);light.shadow.camera.left=-13;light.shadow.camera.right=13;light.shadow.camera.top=13;light.shadow.camera.bottom=-13;scene.add(light);
+const fill=new THREE.DirectionalLight(0x9fc5ff,.8);fill.position.set(8,8,-9);scene.add(fill);
+const board=new THREE.Group();scene.add(board);
+const mat=(color,roughness=.65,metalness=0)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
+const base=new THREE.Mesh(new THREE.CylinderGeometry(8.7,8.85,.65,8),mat(0x253650,.55,.12));base.position.y=-.38;base.receiveShadow=true;base.castShadow=true;board.add(base);
+const top=new THREE.Mesh(new THREE.CylinderGeometry(8.48,8.55,.2,8),mat(0xe5eaf2,.48));top.position.y=-.02;top.receiveShadow=true;board.add(top);
+const rim=new THREE.Mesh(new THREE.TorusGeometry(8.42,.09,12,8),mat(0xfbbf24,.35,.45));rim.rotation.x=Math.PI/2;rim.position.y=.095;board.add(rim);
+const tileGeo=new THREE.BoxGeometry(.8,.19,.8);
 const trackPositions=[];
 for(let i=0;i<40;i++){const a=(i/40)*Math.PI*2-Math.PI/2;trackPositions.push([Math.cos(a)*5.35,Math.sin(a)*5.35]);}
-trackPositions.forEach((p,i)=>{const m=new THREE.Mesh(tileGeo,mat(i%5===0?0xcbd5e1:0xf8fafc));m.position.set(p[0],.12,p[1]);m.castShadow=true;m.receiveShadow=true;board.add(m);});
-const buses=[];
-const playerMeshes=[];
+trackPositions.forEach((p,i)=>{
+ const tile=new THREE.Mesh(tileGeo,mat(i%5===0?0xc1d2e8:0xffffff,.48));
+ tile.position.set(p[0],.13,p[1]);tile.castShadow=true;tile.receiveShadow=true;board.add(tile);
+ const edge=new THREE.Mesh(new THREE.BoxGeometry(.83,.035,.83),mat(i%5===0?0x64748b:0xb6c4d6,.75));
+ edge.position.set(p[0],.035,p[1]);board.add(edge);
+});
+const buses=[],tokens=[];
+let players=[],current=0,rolled=false,rollValue=null,gameStarted=false,animating=false;
+const tokenGeometry=new THREE.SphereGeometry(.27,32,24);
 function makeBus(index,color){
- const angle=index*Math.PI*2/8-Math.PI/2, x=Math.cos(angle)*7.15,z=Math.sin(angle)*7.15;
+ const angle=index*Math.PI*2/8-Math.PI/2,x=Math.cos(angle)*7.15,z=Math.sin(angle)*7.15;
  const g=new THREE.Group();g.position.set(x,.22,z);g.rotation.y=-angle-Math.PI/2;
- const body=new THREE.Mesh(new THREE.BoxGeometry(2.35,.8,1.25),mat(color));body.castShadow=true;g.add(body);
- const roof=new THREE.Mesh(new THREE.BoxGeometry(1.7,.65,1.15),mat(0xf8fafc));roof.position.set(-.05,.65,0);roof.castShadow=true;g.add(roof);
- for(const wx of [-.7,.65]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.22,.22,.13,16),mat(0x111827));w.rotation.z=Math.PI/2;w.position.set(wx,-.35,.64);g.add(w);const w2=w.clone();w2.position.z=-.64;g.add(w2);}
+ const body=new THREE.Mesh(new THREE.BoxGeometry(2.35,.8,1.25),mat(color,.38,.12));body.castShadow=true;g.add(body);
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(1.7,.65,1.15),mat(0xf8fafc,.35));roof.position.set(-.05,.65,0);roof.castShadow=true;g.add(roof);
+ const windshield=new THREE.Mesh(new THREE.BoxGeometry(.06,.42,.88),mat(0x16304c,.2,.1));windshield.position.set(.82,.62,0);g.add(windshield);
+ for(const wx of [-.7,.65]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.22,.22,.13,24),mat(0x111827));w.rotation.z=Math.PI/2;w.position.set(wx,-.35,.64);g.add(w);const w2=w.clone();w2.position.z=-.64;g.add(w2);}
  board.add(g);buses.push(g);
 }
-const tokenGeometry=new THREE.SphereGeometry(.27,24,16);
-let players=[],current=0,rolled=false,rollValue=null,gameStarted=false,selectedToken=null,animating=false;
-const tokens=[];
-function setupLobby(){
- const n=Number(document.querySelector('#count').value), host=document.querySelector('#playerSetup');host.innerHTML='';
- for(let i=0;i<n;i++){
-  const row=document.createElement('div');row.className='setuprow';
-  const name=document.createElement('input');name.placeholder=`Spieler ${i+1}`;name.value=`Spieler ${i+1}`;name.maxLength=18;
-  const color=document.createElement('select');
-  COLORS.forEach((c,j)=>{const o=document.createElement('option');o.value=j;o.textContent=c.name;color.append(o);});
-  color.value=i;row.append(name,color);host.append(row);
- }
-}
-document.querySelector('#count').addEventListener('change',setupLobby);setupLobby();
-function clearTokens(){tokens.forEach(t=>board.remove(t.mesh));tokens.length=0;buses.forEach(b=>board.remove(b));buses.length=0;}
 function tokenPosition(p,token){
- if(token.step<0){const a=p.index*Math.PI*2/8-Math.PI/2;const cx=Math.cos(a)*7.15,cz=Math.sin(a)*7.15;return [cx+(token.id%2?-.32:.32),.68,cz+(Math.floor(token.id/2)?-.3:.3)];}
- const index=(p.start+token.step)%40, pos=trackPositions[index];return [pos[0],.55+ p.index*.002,pos[1]];
+ if(token.step<0){const a=p.index*Math.PI*2/8-Math.PI/2,cx=Math.cos(a)*7.15,cz=Math.sin(a)*7.15;return [cx+(token.id%2?-.32:.32),.68,cz+(Math.floor(token.id/2)?-.3:.3)];}
+ const index=(p.start+token.step)%40,pos=trackPositions[index];return [pos[0],.55+p.index*.002,pos[1]];
 }
-function renderTokens(){
- tokens.forEach(t=>{const p=players[t.player];const pos=tokenPosition(p,t);t.mesh.position.set(...pos);});
-}
+function renderTokens(){tokens.forEach(t=>{const p=players[t.player],pos=tokenPosition(p,t);t.mesh.position.set(...pos);});}
+function clearTokens(){tokens.forEach(t=>board.remove(t.mesh));tokens.length=0;buses.forEach(b=>board.remove(b));buses.length=0;}
 function buildGame(){
- clearTokens();players.forEach((p,i)=>{makeBus(i,p.color);for(let j=0;j<4;j++){const mesh=new THREE.Mesh(tokenGeometry,mat(p.color,.28));mesh.castShadow=true;mesh.userData={player:i,token:j};board.add(mesh);tokens.push({mesh,player:i,id:j,step:-1});}});
+ clearTokens();
+ players.forEach((p,i)=>{makeBus(i,p.color);for(let j=0;j<4;j++){const mesh=new THREE.Mesh(tokenGeometry,mat(p.color,.24,.08));mesh.castShadow=true;mesh.userData={player:i,token:j};board.add(mesh);tokens.push({mesh,player:i,id:j,step:-1});}});
  renderTokens();
 }
 function updateUI(){
@@ -116,41 +116,114 @@ function updateUI(){
  document.querySelector('#endTurn').disabled=!gameStarted||!rolled||animating;
  document.querySelector('#players').innerHTML=players.map((p,i)=>`<div class="player"><span class="dot" style="background:#${p.color.toString(16).padStart(6,'0')}"></span><span>${p.name}</span><span class="muted">${i===current?'● Am Zug':''}</span></div>`).join('');
 }
+function setupLobby(){
+ const n=Number(document.querySelector('#count').value),host=document.querySelector('#playerSetup');host.innerHTML='';
+ for(let i=0;i<n;i++){
+  const row=document.createElement('div');row.className='setuprow';
+  const name=document.createElement('input');name.placeholder=`Spieler ${i+1}`;name.value=`Spieler ${i+1}`;name.maxLength=18;
+  const color=document.createElement('select');COLORS.forEach((c,j)=>{const o=document.createElement('option');o.value=j;o.textContent=c.name;color.append(o);});color.value=i;row.append(name,color);host.append(row);
+ }
+}
+document.querySelector('#count').addEventListener('change',setupLobby);setupLobby();
 document.querySelector('#start').addEventListener('click',()=>{
  const rows=[...document.querySelectorAll('#playerSetup .setuprow')];
  const chosen=rows.map((r,i)=>({name:r.querySelector('input').value.trim()||`Spieler ${i+1}`,color:COLORS[Number(r.querySelector('select').value)].hex,index:i,start:Math.floor(i*40/rows.length)}));
  if(new Set(chosen.map(p=>p.color)).size!==chosen.length){document.querySelector('#notice').textContent='Bitte wähle für jeden Spieler eine eigene Farbe.';return;}
  players=chosen;current=Math.floor(Math.random()*players.length);gameStarted=true;rolled=false;rollValue=null;buildGame();document.querySelector('#lobby').style.display='none';updateUI();
 });
-function animateToken(token,from,to){
- return new Promise(resolve=>{const start=performance.now(),duration=430;function tick(now){const t=Math.min(1,(now-start)/duration);token.mesh.position.lerpVectors(from,to,t);if(t<1)requestAnimationFrame(tick);else resolve();}requestAnimationFrame(tick);});
+
+/* Echter, sichtbarer 3D-Spielwürfel mit geometrischen Augen */
+const diceGroup=new THREE.Group();scene.add(diceGroup);
+const diceBody=new THREE.Mesh(new THREE.BoxGeometry(1.45,1.45,1.45),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.22,metalness:.02}));
+diceBody.castShadow=true;diceBody.receiveShadow=true;diceGroup.add(diceBody);
+const pipMat=mat(0x111827,.32);
+const pipGeo=new THREE.SphereGeometry(.105,20,16);
+function addPip(x,y,z){const pip=new THREE.Mesh(pipGeo,pipMat);pip.position.set(x,y,z);diceGroup.add(pip);}
+function addFacePips(axis,sign,coords){
+ coords.forEach(([a,b])=>{
+  if(axis==='z')addPip(a,b,sign*.731);
+  if(axis==='x')addPip(sign*.731,b,a);
+  if(axis==='y')addPip(a,sign*.731,b);
+ });
+}
+const patterns={
+ 1:[[0,0]],2:[[-.29,.29],[.29,-.29]],3:[[-.29,.29],[0,0],[.29,-.29]],
+ 4:[[-.29,.29],[.29,.29],[-.29,-.29],[.29,-.29]],
+ 5:[[-.29,.29],[.29,.29],[0,0],[-.29,-.29],[.29,-.29]],
+ 6:[[-.29,.32],[.29,.32],[-.29,0],[.29,0],[-.29,-.32],[.29,-.32]]
+};
+/* Standard opposite faces: 1/6, 2/5, 3/4 */
+addFacePips('z',1,patterns[1]);addFacePips('z',-1,patterns[6]);
+addFacePips('x',1,patterns[2]);addFacePips('x',-1,patterns[5]);
+addFacePips('y',1,patterns[3]);addFacePips('y',-1,patterns[4]);
+diceGroup.position.set(0,1.25,0);
+diceGroup.rotation.set(-.35,.55,.2);
+const diceShadow=new THREE.Mesh(new THREE.CircleGeometry(1.15,40),new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:.22,depthWrite:false}));
+diceShadow.rotation.x=-Math.PI/2;diceShadow.position.set(0,.12,0);scene.add(diceShadow);
+const faceRotations={
+ 1:new THREE.Euler(0,0,0),6:new THREE.Euler(0,Math.PI,0),
+ 2:new THREE.Euler(0,Math.PI/2,0),5:new THREE.Euler(0,-Math.PI/2,0),
+ 3:new THREE.Euler(-Math.PI/2,0,0),4:new THREE.Euler(Math.PI/2,0,0)
+};
+let diceAnimating=false;
+function animateDice(result){
+ return new Promise(resolve=>{
+  diceAnimating=true;
+  const start=performance.now(),duration=1550;
+  const from=diceGroup.rotation.clone(),target=faceRotations[result].clone();
+  const spins=new THREE.Euler(from.x+Math.PI*4,from.y+Math.PI*6,from.z+Math.PI*4);
+  function ease(t){return 1-Math.pow(1-t,3);}
+  function tick(now){
+   const t=Math.min(1,(now-start)/duration),e=ease(t);
+   diceGroup.rotation.set(
+    THREE.MathUtils.lerp(spins.x,target.x,e),
+    THREE.MathUtils.lerp(spins.y,target.y,e),
+    THREE.MathUtils.lerp(spins.z,target.z,e)
+   );
+   diceGroup.position.y=1.25+Math.sin(t*Math.PI)*1.8;
+   diceGroup.position.x=Math.sin(t*Math.PI*2)*.28;
+   diceGroup.position.z=Math.cos(t*Math.PI*2)*.2;
+   diceGroup.rotation.x+=Math.sin(t*Math.PI)*.035;
+   diceShadow.material.opacity=.22-.08*Math.sin(t*Math.PI);
+   if(t<1)requestAnimationFrame(tick);
+   else{diceGroup.rotation.copy(target);diceGroup.position.set(0,1.25,0);diceShadow.material.opacity=.22;diceAnimating=false;resolve();}
+  }
+  requestAnimationFrame(tick);
+ });
 }
 document.querySelector('#roll').addEventListener('click',async()=>{
- if(!gameStarted||rolled||animating)return;animating=true;updateUI();
- const result=1+Math.floor(Math.random()*6);const button=document.querySelector('#roll');button.textContent='🎲 Würfelt…';
- await new Promise(r=>setTimeout(r,850));rollValue=result;rolled=true;button.textContent='🎲 Würfeln';animating=false;
- // Nach dem Wurf wählt der Spieler selbst eine Figur. Bei einer 6
- // kann auch eine Figur aus dem Bus auf die Startposition gesetzt werden.
- selectedToken=null;
- updateUI();
+ if(!gameStarted||rolled||animating)return;
+ animating=true;updateUI();
+ const result=1+Math.floor(Math.random()*6),button=document.querySelector('#roll');
+ button.textContent='🎲 Würfelt…';
+ await animateDice(result);
+ rollValue=result;rolled=true;button.textContent='🎲 Würfeln';animating=false;selectedToken=null;updateUI();
 });
 document.querySelector('#endTurn').addEventListener('click',()=>{
  if(!rolled||animating)return;
  if(rollValue===6){rolled=false;rollValue=null;}else{current=(current+1)%players.length;rolled=false;rollValue=null;}
  updateUI();
 });
+let selectedToken=null;
 const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();
 canvas.addEventListener('pointerdown',e=>{
  if(!gameStarted||!rolled||animating)return;
  const rect=canvas.getBoundingClientRect();pointer.x=((e.clientX-rect.left)/rect.width)*2-1;pointer.y=-((e.clientY-rect.top)/rect.height)*2+1;raycaster.setFromCamera(pointer,camera);
  const hits=raycaster.intersectObjects(tokens.map(t=>t.mesh));
- if(!hits.length)return;const mesh=hits[0].object,player=mesh.userData.player,id=mesh.userData.token;
- if(player!==current)return;const t=tokens.find(x=>x.player===player&&x.id===id);if(!t||t.step<0||t.step+rollValue>39)return;
- t.step+=rollValue;renderTokens();selectedToken=t;updateUI();
+ if(!hits.length)return;
+ const mesh=hits[0].object,player=mesh.userData.player,id=mesh.userData.token;
+ if(player!==current)return;
+ const token=tokens.find(x=>x.player===player&&x.id===id);
+ if(!token||token.step<0||token.step+rollValue>39)return;
+ token.step+=rollValue;renderTokens();selectedToken=token;updateUI();
 });
-function resize(){const w=canvas.clientWidth,h=canvas.clientHeight;camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h,false);}
-new ResizeObserver(resize).observe(canvas);resize();
-function loop(){requestAnimationFrame(loop);board.rotation.y+=0.00025;renderer.render(scene,camera);}loop();
-updateUI();
+function resize(){
+ const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight);
+ camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2.5));renderer.setSize(w,h,false);
+}
+new ResizeObserver(resize).observe(canvas);window.addEventListener('orientationchange',()=>setTimeout(resize,150));resize();
+function loop(){requestAnimationFrame(loop);if(!diceAnimating) diceGroup.rotation.y+=.0012;board.rotation.y+=.00012;renderer.render(scene,camera);}
+loop();updateUI();
 </script>
-</body></html>
+</body>
+</html>
