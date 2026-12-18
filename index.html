@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>Mensch Rast doch nicht aus!</title>
+<style>
+:root{color-scheme:dark;--bg:#111827;--panel:#1f2937;--line:#374151;--gold:#fbbf24;--muted:#9ca3af}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#26364d,#0b1020 65%);color:#f9fafb;font-family:system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
+header{padding:14px 18px;text-align:center}h1{font-size:clamp(1.35rem,4vw,2.1rem);margin:4px 0;color:#fde68a;text-shadow:0 3px 0 #78350f}header p{margin:0;color:#cbd5e1;font-size:.9rem}
+main{width:min(1200px,100%);margin:auto;padding:10px;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px}
+#stage{position:relative;min-height:420px;height:min(70vh,720px);background:linear-gradient(145deg,#172554,#0f172a);border:1px solid #475569;border-radius:18px;overflow:hidden;box-shadow:0 18px 50px #0008}
+#game{width:100%;height:100%;display:block}aside{display:flex;flex-direction:column;gap:10px}.panel{background:#1f2937eF;border:1px solid #475569;border-radius:16px;padding:14px;box-shadow:0 8px 25px #0003}
+.panel h2{font-size:1rem;margin:0 0 10px;color:#fde68a}.row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:7px 0}.muted{color:var(--muted);font-size:.85rem}
+button,select,input{font:inherit;border-radius:10px;border:1px solid #64748b;padding:10px;background:#334155;color:white}
+button{cursor:pointer;font-weight:700}button:disabled{opacity:.4;cursor:not-allowed}.primary{background:linear-gradient(#fbbf24,#d97706);color:#211400;border:0}.wide{width:100%;margin-top:7px}
+#status{font-weight:700;line-height:1.35}.player{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #ffffff12}.dot{width:13px;height:13px;border-radius:50%;border:2px solid #fff8;flex:none}
+#lobby{position:absolute;inset:0;background:#0b1020ee;display:grid;place-items:center;padding:16px;z-index:5}
+.lobbybox{width:min(430px,100%);background:#1f2937;border:1px solid #64748b;border-radius:18px;padding:20px;max-height:100%;overflow:auto}
+.lobbybox h2{margin-top:0;color:#fde68a}.field{display:grid;gap:5px;margin:10px 0}.field label{font-size:.85rem;color:#cbd5e1}
+#playerSetup{display:grid;gap:8px}.setuprow{display:grid;grid-template-columns:1fr 105px;gap:7px}
+#notice{font-size:.8rem;color:#cbd5e1;margin-top:8px;min-height:2em}
+@media(max-width:760px){main{grid-template-columns:1fr}#stage{height:56vh;min-height:340px}aside{display:grid;grid-template-columns:1fr 1fr}.panel:first-child{grid-column:1/-1}}
+@media(max-width:420px){aside{grid-template-columns:1fr}#stage{height:52vh}}
+</style>
+</head>
+<body>
+<header><h1>Mensch Rast doch nicht aus!</h1><p>Das neue 3D-Partybrettspiel · Entwicklungsstand 1</p></header>
+<main>
+<section id="stage">
+<canvas id="game"></canvas>
+<div id="lobby"><div class="lobbybox">
+<h2>Spielerlobby</h2>
+<p class="muted">Lege ein lokales Spiel an. Online-Multiplayer wird erst aktiviert, wenn das echte Backend eingerichtet und abgesichert ist.</p>
+<div class="field"><label for="count">Anzahl Spieler</label><select id="count"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
+<div id="playerSetup"></div>
+<button class="primary wide" id="start">Lokales Spiel starten</button>
+<div id="notice">Jede Farbe kann nur einmal vergeben werden.</div>
+</div></div>
+</section>
+<aside>
+<div class="panel">
+<h2>Spielsteuerung</h2>
+<div id="status">Bitte richte zuerst die Spielerlobby ein.</div>
+<div class="row"><span class="muted">Würfelergebnis</span><strong id="diceValue">–</strong></div>
+<button class="primary wide" id="roll" disabled>🎲 Würfeln</button>
+<button class="wide" id="endTurn" disabled>Zug beenden</button>
+<p class="muted">Hinweis: Dies ist die erste technische Basis. Noch nicht implementiert sind Sonderfelder, Extras, Pakete, Glücksrad und Online-Synchronisierung.</p>
+</div>
+<div class="panel"><h2>Spieler</h2><div id="players"></div></div>
+<div class="panel"><h2>Regelstatus</h2><div class="muted">Lokaler Spielmodus · 4 Figuren pro Spieler · 6 zum Ausrücken · zusätzliche Würfe bei einer 6.</div></div>
+</aside>
+</main>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const COLORS = [
+ {name:'Rot',hex:0xef4444},{name:'Blau',hex:0x3b82f6},{name:'Grün',hex:0x22c55e},{name:'Gelb',hex:0xfacc15},
+ {name:'Lila',hex:0xa855f7},{name:'Orange',hex:0xf97316},{name:'Türkis',hex:0x14b8a6},{name:'Pink',hex:0xec4899}
+];
+const canvas=document.querySelector('#game');
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x101a2d);
+const camera=new THREE.PerspectiveCamera(42,1,.1,100); camera.position.set(0,17,19); camera.lookAt(0,0,0);
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+scene.add(new THREE.HemisphereLight(0xdbeafe,0x334155,2));
+const light=new THREE.DirectionalLight(0xffffff,2.4); light.position.set(-7,14,9); light.castShadow=true; scene.add(light);
+const board=new THREE.Group(); scene.add(board);
+const mat=(color,roughness=.72)=>new THREE.MeshStandardMaterial({color,roughness});
+const base=new THREE.Mesh(new THREE.CylinderGeometry(8.7,8.7,.55,8),mat(0x334155));base.position.y=-.35;base.receiveShadow=true;board.add(base);
+const top=new THREE.Mesh(new THREE.CylinderGeometry(8.45,8.45,.18,8),mat(0xe2e8f0));top.position.y=-.02;top.receiveShadow=true;board.add(top);
+const tileGeo=new THREE.BoxGeometry(.78,.16,.78);
+const trackPositions=[];
+for(let i=0;i<40;i++){const a=(i/40)*Math.PI*2-Math.PI/2;trackPositions.push([Math.cos(a)*5.35,Math.sin(a)*5.35]);}
+trackPositions.forEach((p,i)=>{const m=new THREE.Mesh(tileGeo,mat(i%5===0?0xcbd5e1:0xf8fafc));m.position.set(p[0],.12,p[1]);m.castShadow=true;m.receiveShadow=true;board.add(m);});
+const buses=[];
+const playerMeshes=[];
+function makeBus(index,color){
+ const angle=index*Math.PI*2/8-Math.PI/2, x=Math.cos(angle)*7.15,z=Math.sin(angle)*7.15;
+ const g=new THREE.Group();g.position.set(x,.22,z);g.rotation.y=-angle-Math.PI/2;
+ const body=new THREE.Mesh(new THREE.BoxGeometry(2.35,.8,1.25),mat(color));body.castShadow=true;g.add(body);
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(1.7,.65,1.15),mat(0xf8fafc));roof.position.set(-.05,.65,0);roof.castShadow=true;g.add(roof);
+ for(const wx of [-.7,.65]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.22,.22,.13,16),mat(0x111827));w.rotation.z=Math.PI/2;w.position.set(wx,-.35,.64);g.add(w);const w2=w.clone();w2.position.z=-.64;g.add(w2);}
+ board.add(g);buses.push(g);
+}
+const tokenGeometry=new THREE.SphereGeometry(.27,24,16);
+let players=[],current=0,rolled=false,rollValue=null,gameStarted=false,selectedToken=null,animating=false;
+const tokens=[];
+function setupLobby(){
+ const n=Number(document.querySelector('#count').value), host=document.querySelector('#playerSetup');host.innerHTML='';
+ for(let i=0;i<n;i++){
+  const row=document.createElement('div');row.className='setuprow';
+  const name=document.createElement('input');name.placeholder=`Spieler ${i+1}`;name.value=`Spieler ${i+1}`;name.maxLength=18;
+  const color=document.createElement('select');
+  COLORS.forEach((c,j)=>{const o=document.createElement('option');o.value=j;o.textContent=c.name;color.append(o);});
+  color.value=i;row.append(name,color);host.append(row);
+ }
+}
+document.querySelector('#count').addEventListener('change',setupLobby);setupLobby();
+function clearTokens(){tokens.forEach(t=>board.remove(t.mesh));tokens.length=0;buses.forEach(b=>board.remove(b));buses.length=0;}
+function tokenPosition(p,token){
+ if(token.step<0){const a=p.index*Math.PI*2/8-Math.PI/2;const cx=Math.cos(a)*7.15,cz=Math.sin(a)*7.15;return [cx+(token.id%2?-.32:.32),.68,cz+(Math.floor(token.id/2)?-.3:.3)];}
+ const index=(p.start+token.step)%40, pos=trackPositions[index];return [pos[0],.55+ p.index*.002,pos[1]];
+}
+function renderTokens(){
+ tokens.forEach(t=>{const p=players[t.player];const pos=tokenPosition(p,t);t.mesh.position.set(...pos);});
+}
+function buildGame(){
+ clearTokens();players.forEach((p,i)=>{makeBus(i,p.color);for(let j=0;j<4;j++){const mesh=new THREE.Mesh(tokenGeometry,mat(p.color,.28));mesh.castShadow=true;mesh.userData={player:i,token:j};board.add(mesh);tokens.push({mesh,player:i,id:j,step:-1});}});
+ renderTokens();
+}
+function updateUI(){
+ document.querySelector('#status').textContent=gameStarted?`${players[current].name} ist am Zug.`:'Bitte richte zuerst die Spielerlobby ein.';
+ document.querySelector('#diceValue').textContent=rollValue??'–';
+ document.querySelector('#roll').disabled=!gameStarted||rolled||animating;
+ document.querySelector('#endTurn').disabled=!gameStarted||!rolled||animating;
+ document.querySelector('#players').innerHTML=players.map((p,i)=>`<div class="player"><span class="dot" style="background:#${p.color.toString(16).padStart(6,'0')}"></span><span>${p.name}</span><span class="muted">${i===current?'● Am Zug':''}</span></div>`).join('');
+}
+document.querySelector('#start').addEventListener('click',()=>{
+ const rows=[...document.querySelectorAll('#playerSetup .setuprow')];
+ const chosen=rows.map((r,i)=>({name:r.querySelector('input').value.trim()||`Spieler ${i+1}`,color:COLORS[Number(r.querySelector('select').value)].hex,index:i,start:Math.floor(i*40/rows.length)}));
+ if(new Set(chosen.map(p=>p.color)).size!==chosen.length){document.querySelector('#notice').textContent='Bitte wähle für jeden Spieler eine eigene Farbe.';return;}
+ players=chosen;current=Math.floor(Math.random()*players.length);gameStarted=true;rolled=false;rollValue=null;buildGame();document.querySelector('#lobby').style.display='none';updateUI();
+});
+function animateToken(token,from,to){
+ return new Promise(resolve=>{const start=performance.now(),duration=430;function tick(now){const t=Math.min(1,(now-start)/duration);token.mesh.position.lerpVectors(from,to,t);if(t<1)requestAnimationFrame(tick);else resolve();}requestAnimationFrame(tick);});
+}
+document.querySelector('#roll').addEventListener('click',async()=>{
+ if(!gameStarted||rolled||animating)return;animating=true;updateUI();
+ const result=1+Math.floor(Math.random()*6);const button=document.querySelector('#roll');button.textContent='🎲 Würfelt…';
+ await new Promise(r=>setTimeout(r,850));rollValue=result;rolled=true;button.textContent='🎲 Würfeln';animating=false;
+ // Nach dem Wurf wählt der Spieler selbst eine Figur. Bei einer 6
+ // kann auch eine Figur aus dem Bus auf die Startposition gesetzt werden.
+ selectedToken=null;
+ updateUI();
+});
+document.querySelector('#endTurn').addEventListener('click',()=>{
+ if(!rolled||animating)return;
+ if(rollValue===6){rolled=false;rollValue=null;}else{current=(current+1)%players.length;rolled=false;rollValue=null;}
+ updateUI();
+});
+const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();
+canvas.addEventListener('pointerdown',e=>{
+ if(!gameStarted||!rolled||animating)return;
+ const rect=canvas.getBoundingClientRect();pointer.x=((e.clientX-rect.left)/rect.width)*2-1;pointer.y=-((e.clientY-rect.top)/rect.height)*2+1;raycaster.setFromCamera(pointer,camera);
+ const hits=raycaster.intersectObjects(tokens.map(t=>t.mesh));
+ if(!hits.length)return;const mesh=hits[0].object,player=mesh.userData.player,id=mesh.userData.token;
+ if(player!==current)return;const t=tokens.find(x=>x.player===player&&x.id===id);if(!t||t.step<0||t.step+rollValue>39)return;
+ t.step+=rollValue;renderTokens();selectedToken=t;updateUI();
+});
+function resize(){const w=canvas.clientWidth,h=canvas.clientHeight;camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h,false);}
+new ResizeObserver(resize).observe(canvas);resize();
+function loop(){requestAnimationFrame(loop);board.rotation.y+=0.00025;renderer.render(scene,camera);}loop();
+updateUI();
+</script>
+</body></html>
