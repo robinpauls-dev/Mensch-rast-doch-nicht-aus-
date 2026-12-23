@@ -1951,8 +1951,10 @@
 
           var _pendingExtra = useNetState("pendingExtra", null); var pendingExtra = _pendingExtra[0]; var setPendingExtra = _pendingExtra[1];
           var _pendingCurses = useNetState("pendingCurses", {}); var pendingCurses = _pendingCurses[0]; var setPendingCurses = _pendingCurses[1];
-          var _wheelOpen = useNetState("wheelOpen", false); var wheelOpen = _wheelOpen[0]; var setWheelOpen = _wheelOpen[1];
-          var _inventoryOpen = useNetState("inventoryOpen", false); var inventoryOpen = _inventoryOpen[0]; var setInventoryOpen = _inventoryOpen[1];
+          // Diese Fenster sind absichtlich lokal: Glücksrad und Tasche gehören
+          // immer nur zum jeweiligen Gerät/Spieler und werden nicht synchronisiert.
+          var _wheelOpen = useState(false); var wheelOpen = _wheelOpen[0]; var setWheelOpen = _wheelOpen[1];
+          var _inventoryOpen = useState(false); var inventoryOpen = _inventoryOpen[0]; var setInventoryOpen = _inventoryOpen[1];
           var _packages = useNetState("packages", []); var packages = _packages[0]; var setPackages = _packages[1];
           var packagesRef = useRef([]);
           packagesRef.current = packages;
@@ -1968,6 +1970,9 @@
           var bombOverlayTimeoutRef = useRef(null);
 
           var activePlayer = players[currentTurn] || players[0];
+          var inventoryPlayer = mode === "online" && networkConnected
+            ? (players[myPlayerIndex] || activePlayer)
+            : activePlayer;
           var takenColors = useMemo(function () {
             return new Set(players.slice(0, playerCount).map(function (p) { return p.color.id; }));
           }, [players]);
@@ -2068,7 +2073,7 @@
           }
 
           // Central package pickup function (start tiles & track tiles)
-          function collectPackageAtTrackIndex(trackIdx) {
+          function collectPackageAtTrackIndex(trackIdx, playerIdx) {
             if (typeof trackIdx !== "number" || trackIdx < 0) return false;
             var normalizedIdx = ((trackIdx % TRACK_LENGTH) + TRACK_LENGTH) % TRACK_LENGTH;
             var hitPkg = packagesRef.current.find(function (pkg) {
@@ -2079,7 +2084,11 @@
             setPackages(function (prev) {
               return prev.filter(function (pkg) { return pkg.id !== hitPkg.id; });
             });
-            setWheelOpen(true);
+            // Nur der Spieler, dessen Figur das Paket eingesammelt hat,
+            // bekommt auf seinem eigenen Gerät das Glücksrad angezeigt.
+            if (mode !== "online" || !networkConnected || playerIdx === myPlayerIndex) {
+              setWheelOpen(true);
+            }
             return true;
           }
 
@@ -2144,7 +2153,7 @@
             });
 
             if (newZone === "track" && !skipPackagePickup) {
-              collectPackageAtTrackIndex(targetGlobalTrack);
+              collectPackageAtTrackIndex(targetGlobalTrack, playerIdx);
             }
 
             if (capturedNames.length > 0) {
@@ -3326,7 +3335,7 @@
                     },
                     className: "relative z-30 pointer-events-auto px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm cursor-pointer shadow-lg"
                   },
-                  "👜 Tasche (" + activePlayer.inventory.length + ")"
+                  "👜 Tasche (" + inventoryPlayer.inventory.length + ")"
                 )
               ),
 
@@ -4076,15 +4085,15 @@
                       h(
                         "div",
                         { className: "flex items-center justify-between" },
-                        h("h3", { className: "font-bold" }, "Tasche – " + activePlayer.name),
+                        h("h3", { className: "font-bold" }, "Tasche – " + inventoryPlayer.name),
                         h("button", { type: "button", onClick: function () { setInventoryOpen(false); }, className: "text-slate-400" }, "✕")
                       ),
-                      activePlayer.inventory.length === 0
+                      inventoryPlayer.inventory.length === 0
                         ? h("p", { className: "text-xs text-slate-400" }, "Leer.")
                         : h(
                             "div",
                             { className: "space-y-2" },
-                            activePlayer.inventory.map(function (item, idx) {
+                            inventoryPlayer.inventory.map(function (item, idx) {
                               var isPaschBlockedInRound = item.id === "pasch" && typeof item.acquiredRound === "number" && item.acquiredRound === roundCounter;
                               return h(
                                 "button",
