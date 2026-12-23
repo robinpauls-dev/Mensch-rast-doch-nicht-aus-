@@ -172,6 +172,15 @@
             </button>
           </div>
 
+          <div class="flex items-center justify-between gap-2">
+            <div id="online-status-detail" class="text-[11px] font-medium text-slate-400 leading-snug">
+              Bereit für Online-Verbindung (WebRTC / STUN aktiv).
+            </div>
+            <button id="btn-reconnect-room" class="hidden btn-game shrink-0 px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-[11px]">
+              🔄 Erneut verbinden
+            </button>
+          </div>
+
           <div id="invite-copied-toast" class="hidden text-xs font-bold text-emerald-400">
             ✓ Einladungslink mit #room=CODE wurde in die Zwischenablage kopiert!
           </div>
@@ -332,49 +341,274 @@
       'use strict';
 
       // =========================================================================
-      // 1. KONSTANTEN: 8 FARBEN, 80-FELDER-BRETT, 8 EXTRAS
+      // 4. PEERJS NETZWERK-SCHICHT (HOST / CLIENT) MIT STUN & AUTO-RECONNECT
       // =========================================================================
-      const PLAYER_COLORS = [
-        { id: 'red',    name: 'Rot',     hex: '#ef4444' },
-        { id: 'blue',   name: 'Blau',    hex: '#3b82f6' },
-        { id: 'green',  name: 'Grün',    hex: '#22c55e' },
-        { id: 'yellow', name: 'Gelb',    hex: '#eab308' },
-        { id: 'purple', name: 'Lila',    hex: '#a855f7' },
-        { id: 'orange', name: 'Orange',  hex: '#f97316' },
-        { id: 'pink',   name: 'Pink',    hex: '#ec4899' },
-        { id: 'cyan',   name: 'Türkis',  hex: '#06b6d4' }
-      ];
+      const PEER_CONFIG = {
+        config: {
+          iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'stun:stun2.l.google.com:19302' },
+            { urls: 'stun:stun3.l.google.com:19302' },
+            { urls: 'stun:stun4.l.google.com:19302' }
+          ]
+        }
+      };
 
-      const BOARD_SIZE = 80; // 80-Felder-Rundkurs
-      const PIECES_PER_PLAYER = 4;
+      const PEER_ERROR_MESSAGES = {
+        'peer-unavailable': 'Raum nicht gefunden oder Host ist offline / im Hintergrund.',
+        'network': 'Netzwerkfehler zum PeerJS-Broker. Bitte WLAN/Mobilfunk prüfen.',
+        'webrtc': 'WebRTC-Verbindung blockiert (Firewall oder Mobilfunk-NAT).',
+        'unavailable-id': 'Dieser Raumcode ist bereits vergeben. Bitte erneut hosten.',
+        'disconnected': 'Verbindung zum Vermittlungsserver unterbrochen.',
+        'server-error': 'PeerJS-Server vorübergehend nicht erreichbar.'
+      };
 
-      const EXTRAS = [
-        { id: 'duennschiss', name: 'Dünnschiß', icon: '💩', desc: 'Legt ein schmutziges Poop-Feld hinter dir ab. Wer darauf landet, rutscht 4 Felder zurück.' },
-        { id: 'arsch', name: 'In dein Arsch', icon: '🎯', desc: 'Wähle einen Gegner: Seine vorderste Figur muss 6 Felder zurück.' },
-        { id: 'bomboklat', name: 'Bomboklat!💣', icon: '💣', desc: 'Kampfjet fliegt über das Feld und bombt die vorderste gegnerische Figur nach Hause!' },
-        { id: 'zuhause', name: 'Ab jetzt bleibst du zuhause!', icon: '🏠', desc: 'Verflucht den nächsten Gegner für 1 Runde mit Hausarrest.' },
-        { id: 'uwe', name: 'Ich bin der Uwe!', icon: '🧰', desc: 'Schützt dich einmalig vor dem nächsten Schlagen oder Extra.' },
-        { id: 'hurensohn', name: 'Du Hurensohn!', icon: '🤬', desc: 'Tauscht sofort die Position deiner hintersten Figur mit dem Führenden.' },
-        { id: 'raus', name: 'Ich muss hier raus!', icon: '🚪', desc: 'Befreit sofort eine deiner Figuren aus dem Haus aufs Startfeld.' },
-        { id: 'pasch', name: 'Goldener Pasch', icon: '✨', desc: 'Dein nächster Wurf zählt doppelt (plus Extrawurf!).' }
-      ];
+      let peer = null;
+      let isHost = false;
+      let isConnectedToHost = false;
+      let currentRoomCode = null;
+      let joinTimeoutHandle = null;
+      const hostConns = []; // Nur Host: verbundene Clients
+      let clientConn = null; // Nur Client: Verbindung zum Host
 
-      // =========================================================================
-      // 2. EINDEUTIGE GERÄTE-ID (sessionStorage) & FEHLERLEISTE
-      // =========================================================================
-      let clientId = sessionStorage.getItem('mrd_client_id');
-      if (!clientId) {
-        clientId = 'c_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
-        sessionStorage.setItem('mrd_client_id', clientId);
+      function normalizeRoomCode(raw) {
+        let code = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        if (!code) return '';
+        // Doppeltes "MRD-" bereinigen
+        code = code.replace(/^(MRD-)+/, 'MRD-');
+        // Falls nur Ziffern/Zeichen ohne Präfix eingegeben wurden, "MRD-" ergänzen
+        if (!code.startsWith('MRD-')) {
+          code = code.replace(/^MRD/, '');
+          code = 'MRD-' + code.replace(/^-+/, '');
+        }
+        return code;
       }
 
-      function showError(msg) {
-        const bar = document.getElementById('error-bar');
-        document.getElementById('error-bar-text').textContent = msg;
-        bar.classList.remove('hidden');
+      function generateRoomCode() {
+        return 'MRD-' + Math.floor(1000 + Math.random() * 9000);
       }
-      document.getElementById('error-bar-close').addEventListener('click', () => {
-        document.getElementById('error-bar').classList.add('hidden');
+
+      function setOnlineDetail(text, isError = false, showReconnect = false) {
+        const el = document.getElementById('online-status-detail');
+        if (el) {
+          el.textContent = text;
+          el.className = 'text-[11px] font-medium leading-snug ' + (isError ? 'text-rose-300' : 'text-slate-400');
+        }
+        const btn = document.getElementById('btn-reconnect-room');
+        if (btn) btn.classList.toggle('hidden', !showReconnect);
+      }
+
+      function clearJoinTimeout() {
+        if (joinTimeoutHandle) {
+          clearTimeout(joinTimeoutHandle);
+          joinTimeoutHandle = null;
+        }
+      }
+
+      function formatPeerError(err) {
+        const type = err && err.type ? err.type : '';
+        return PEER_ERROR_MESSAGES[type] || ('Verbindungsfehler: ' + (err?.message || type || 'Unbekannt'));
+      }
+
+      function setConnBadge(text, colorClass) {
+        document.getElementById('conn-text').textContent = text;
+        const dot = document.getElementById('conn-dot');
+        dot.className = 'w-2 h-2 rounded-full ' + colorClass;
+      }
+
+      function destroyPeer() {
+        clearJoinTimeout();
+        if (peer) {
+          try { peer.destroy(); } catch (e) {}
+          peer = null;
+        }
+        hostConns.length = 0;
+        clientConn = null;
+        isHost = false;
+        isConnectedToHost = false;
+        currentRoomCode = null;
+        document.getElementById('room-code-display').textContent = 'Kein Raum';
+        document.getElementById('btn-copy-invite').disabled = true;
+        setOnlineDetail('Bereit für Online-Verbindung (WebRTC / STUN aktiv).', false, false);
+      }
+
+      function hostBroadcastState(eventNotice = null) {
+        if (!isHost) return;
+        const payload = { type: 'STATE_SYNC', state, eventNotice };
+        for (let i = hostConns.length - 1; i >= 0; i--) {
+          const c = hostConns[i];
+          if (c.open) {
+            c.send(payload);
+          } else {
+            hostConns.splice(i, 1);
+          }
+        }
+      }
+
+      function sendActionToHost(action) {
+        if (state.mode === 'local' || isHost) {
+          handleAuthoritativeAction(action, clientId);
+        } else if (clientConn && clientConn.open) {
+          clientConn.send({ type: 'CLIENT_ACTION', action, fromClientId: clientId });
+        } else {
+          showError('Nicht mit dem Host verbunden.');
+        }
+      }
+
+      function startHosting() {
+        if (typeof Peer === 'undefined') {
+          showError('PeerJS konnte nicht geladen werden. Bitte Internetverbindung prüfen.');
+          return;
+        }
+        destroyPeer();
+        state.mode = 'online';
+        isHost = true;
+        currentRoomCode = generateRoomCode();
+        setConnBadge('Erstelle Raum…', 'bg-amber-400 animate-pulse');
+        setOnlineDetail(`Registriere Raum ${currentRoomCode} beim Broker…`);
+        document.getElementById('room-code-display').textContent = currentRoomCode;
+
+        // Slot 0 dem Host zuweisen, andere Slots frei machen
+        state.players.forEach((p, idx) => {
+          p.ownerId = idx === 0 ? clientId : null;
+          p.ready = false;
+        });
+
+        peer = new Peer(currentRoomCode, PEER_CONFIG);
+        peer.on('open', (id) => {
+          setConnBadge(`Host aktiv (${id})`, 'bg-emerald-400');
+          setOnlineDetail(`Raum ${id} ist offen. Link teilen und auf Mitspieler warten.`);
+          document.getElementById('btn-copy-invite').disabled = false;
+          history.replaceState(null, '', '#room=' + encodeURIComponent(id));
+          renderLobby();
+        });
+        peer.on('connection', (conn) => {
+          hostConns.push(conn);
+          conn.on('open', () => {
+            conn.send({ type: 'STATE_SYNC', state });
+            setOnlineDetail(`Verbunden mit ${hostConns.filter(c => c.open).length} Mitspieler(n).`);
+          });
+          conn.on('data', (data) => {
+            if (data && data.type === 'CLIENT_ACTION') {
+              handleAuthoritativeAction(data.action, data.fromClientId);
+            }
+          });
+          conn.on('close', () => {
+            const idx = hostConns.indexOf(conn);
+            if (idx !== -1) hostConns.splice(idx, 1);
+          });
+        });
+        peer.on('disconnected', () => {
+          setConnBadge('Reconnect…', 'bg-amber-400 animate-pulse');
+          setOnlineDetail('Broker getrennt – versuche automatisches Wiederverbinden…', true, true);
+          try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) {}
+        });
+        peer.on('error', (err) => {
+          const msg = formatPeerError(err);
+          showError(msg);
+          setConnBadge('Fehler', 'bg-rose-500');
+          setOnlineDetail(msg, true, true);
+        });
+        renderLobby();
+      }
+
+      function joinRoom(code) {
+        const cleanCode = normalizeRoomCode(code);
+        document.getElementById('join-room-input').value = cleanCode;
+        if (!cleanCode) {
+          showError('Bitte einen gültigen Raumcode eingeben (z. B. MRD-4821).');
+          return;
+        }
+        if (typeof Peer === 'undefined') {
+          showError('PeerJS konnte nicht geladen werden.');
+          return;
+        }
+        destroyPeer();
+        state.mode = 'online';
+        isHost = false;
+        currentRoomCode = cleanCode;
+        setConnBadge('Verbindet…', 'bg-amber-400 animate-pulse');
+        setOnlineDetail(`Verbinde mit ${cleanCode} (Timeout: 12 Sek.)…`);
+        document.getElementById('room-code-display').textContent = cleanCode;
+
+        // 12-Sekunden-Timeout falls der Host offline oder im Hintergrund ist
+        joinTimeoutHandle = setTimeout(() => {
+          if (!isConnectedToHost) {
+            const msg = 'Zeitüberschreitung (12 Sek.): Host antwortet nicht oder ist im Hintergrund/WhatsApp.';
+            showError(msg);
+            setConnBadge('Timeout', 'bg-rose-500');
+            setOnlineDetail(msg, true, true);
+          }
+        }, 12000);
+
+        peer = new Peer(undefined, PEER_CONFIG);
+        peer.on('open', () => {
+          clientConn = peer.connect(cleanCode, { reliable: true });
+          clientConn.on('open', () => {
+            clearJoinTimeout();
+            isConnectedToHost = true;
+            setConnBadge('Verbunden mit Host', 'bg-emerald-400');
+            setOnlineDetail(`Erfolgreich mit Raum ${cleanCode} verbunden.`);
+            document.getElementById('btn-copy-invite').disabled = false;
+            history.replaceState(null, '', '#room=' + encodeURIComponent(cleanCode));
+            // Automatisch einen freien Slot anfragen
+            sendActionToHost({ type: 'CLAIM_FREE_SLOT' });
+          });
+          clientConn.on('data', (data) => {
+            if (data && data.type === 'STATE_SYNC' && data.state) {
+              const prevPhase = state.phase;
+              state = data.state;
+              state.mode = 'online';
+              if (data.eventNotice) {
+                enqueueConfirm(data.eventNotice.icon, data.eventNotice.title, data.eventNotice.message);
+              }
+              if (prevPhase !== state.phase) {
+                syncScreenVisibility();
+              }
+              renderLobby();
+              renderGameHUD();
+              draw2DBoard();
+              sync3DEntities();
+            }
+          });
+          clientConn.on('close', () => {
+            isConnectedToHost = false;
+            setConnBadge('Verbindung getrennt', 'bg-rose-500');
+            setOnlineDetail('Verbindung zum Host wurde getrennt.', true, true);
+          });
+          clientConn.on('error', (err) => {
+            clearJoinTimeout();
+            const msg = formatPeerError(err);
+            showError(msg);
+            setOnlineDetail(msg, true, true);
+          });
+        });
+        peer.on('disconnected', () => {
+          setConnBadge('Reconnect…', 'bg-amber-400 animate-pulse');
+          setOnlineDetail('Broker getrennt – versuche automatisches Wiederverbinden…', true, true);
+          try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) {}
+        });
+        peer.on('error', (err) => {
+          clearJoinTimeout();
+          const msg = formatPeerError(err);
+          showError(msg);
+          setConnBadge('Fehler', 'bg-rose-500');
+          setOnlineDetail(msg, true, true);
+        });
+        renderLobby();
+      }
+
+      // Automatischer Reconnect wenn das Handy aus dem Hintergrund / WhatsApp zurückkommt
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && peer && !peer.destroyed) {
+          if (peer.disconnected) {
+            setOnlineDetail('Tab wieder aktiv – stelle Broker-Verbindung wieder her…');
+            try { peer.reconnect(); } catch (e) {}
+          } else if (!isHost && !isConnectedToHost && currentRoomCode) {
+            setOnlineDetail('Tab wieder aktiv – Verbindung kann über „Erneut verbinden“ aufgebaut werden.', true, true);
+          }
+        }
       });
 
       // FIFO Confirm Overlay Queue (kein Auto-Dismiss)
@@ -1298,6 +1532,15 @@
         joinRoom(document.getElementById('join-room-input').value);
       });
 
+      document.getElementById('btn-reconnect-room').addEventListener('click', () => {
+        if (isHost && peer && !peer.destroyed) {
+          try { peer.reconnect(); } catch (e) {}
+          setOnlineDetail('Host-Broker wird neu verbunden…');
+        } else if (currentRoomCode) {
+          joinRoom(currentRoomCode);
+        }
+      });
+
       document.getElementById('btn-copy-invite').addEventListener('click', () => {
         if (!currentRoomCode) return;
         const url = window.location.origin + window.location.pathname + '#room=' + encodeURIComponent(currentRoomCode);
@@ -1431,7 +1674,7 @@
         const match = hash.match(/room=([A-Za-z0-9\-_]+)/i);
         if (match && match[1]) {
           state.mode = 'online';
-          document.getElementById('join-room-input').value = decodeURIComponent(match[1]).toUpperCase();
+          document.getElementById('join-room-input').value = normalizeRoomCode(decodeURIComponent(match[1]));
         }
         renderLobby();
         syncScreenVisibility();
