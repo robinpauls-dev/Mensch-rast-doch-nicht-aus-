@@ -1846,6 +1846,7 @@
           lobbyCodeRef.current = lobbyCode;
           var mySeatIndexRef = useRef(mySeatIndex);
           mySeatIndexRef.current = mySeatIndex;
+          var peerToSeatRef = useRef({}); // peerId -> seatIdx
 
           var _currentTurn = useState(0); var currentTurn = _currentTurn[0]; var setCurrentTurn = _currentTurn[1];
           var _roundCounter = useState(0); var roundCounter = _roundCounter[0]; var setRoundCounter = _roundCounter[1];
@@ -1958,12 +1959,16 @@
             if (onlineRoleRef.current !== "host") return;
             var cur = stateRef.current;
             if (!cur) return;
+            var activePlayers = overridePlayers || cur.players;
             var snapshot = {
               type: "SNAPSHOT",
+              lobbyType: "lobby_state",
+              hostCode: cur.lobbyCode,
+              roomName: (activePlayers[0] && activePlayers[0].name) || "Host",
               phase: cur.phase,
               lobbyCode: cur.lobbyCode,
               playerCount: cur.playerCount,
-              players: overridePlayers || cur.players,
+              players: activePlayers,
               currentTurn: cur.currentTurn,
               roundCounter: cur.roundCounter,
               turnsTakenInRound: cur.turnsTakenInRound,
@@ -1986,7 +1991,9 @@
             Object.keys(hostConnsRef.current).forEach(function (pid) {
               var c = hostConnsRef.current[pid];
               if (c && c.open) {
-                try { c.send(snapshot); } catch (e) {}
+                try {
+                  c.send(Object.assign({}, snapshot, { assignedSeatIdx: peerToSeatRef.current[pid] }));
+                } catch (e) {}
               }
             });
             try {
@@ -1997,15 +2004,22 @@
           }
 
           function applyIncomingSnapshot(snap) {
-            if (!snap || snap.type !== "SNAPSHOT") return;
+            if (!snap || (snap.type !== "SNAPSHOT" && snap.type !== "lobby_state" && snap.type !== "start_game")) return;
             if (snap.phase) setPhase(snap.phase);
-            if (snap.lobbyCode) setLobbyCode(snap.lobbyCode);
+            if (snap.type === "start_game") setPhase("playing");
+            if (snap.lobbyCode || snap.hostCode) setLobbyCode(snap.lobbyCode || snap.hostCode);
             if (typeof snap.playerCount === "number") setPlayerCount(snap.playerCount);
             if (Array.isArray(snap.players)) {
               setPlayers(snap.players);
               var myPid = localClientIdRef.current;
               var foundIdx = snap.players.findIndex(function (pl) { return pl.peerId === myPid; });
-              if (foundIdx >= 0) setMySeatIndex(foundIdx);
+              if (foundIdx >= 0) {
+                setMySeatIndex(foundIdx);
+              } else if (typeof snap.assignedSeatIdx === "number" && snap.assignedSeatIdx > 0 && snap.assignedSeatIdx < snap.players.length) {
+                setMySeatIndex(snap.assignedSeatIdx);
+              } else if (onlineRoleRef.current === "client" && snap.players.length > 1 && mySeatIndexRef.current === 0) {
+                setMySeatIndex(1);
+              }
             }
             if (typeof snap.currentTurn === "number") setCurrentTurn(snap.currentTurn);
             if (typeof snap.roundCounter === "number") setRoundCounter(snap.roundCounter);
@@ -2026,7 +2040,11 @@
           }
 
           function sendClientAction(action) {
-            var payload = Object.assign({}, action, { senderPeerId: localClientIdRef.current });
+            var seatIdx = typeof action.seatIdx === "number" ? action.seatIdx : mySeatIndexRef.current;
+            var payload = Object.assign({}, action, {
+              senderPeerId: localClientIdRef.current,
+              seatIdx: seatIdx
+            });
             if (clientConnRef.current && clientConnRef.current.open) {
               try { clientConnRef.current.send(payload); } catch (e) {}
             }
@@ -2133,28 +2151,65 @@
           function handleHostReceiveAction(action) {
             if (!action || onlineRoleRef.current !== "host") return;
             var senderPeerId = action.senderPeerId;
-            if (action.type === "SET_READY") {
+            var seatIdx = typeof action.seatIdx === "number" ? action.seatIdx : peerToSeatRef.current[senderPeerId];
+            if (action.type === "HELLO") {
               setPlayers(function (prev) {
-                var next = prev.map(function (pl) {
-                  return pl.peerId === senderPeerId ? Object.assign({}, pl, { ready: Boolean(action.ready) }) : pl;
+                var targetIdx = prev.findIndex(function (pl) { return pl.peerId === senderPeerId; });
+                var next = prev.slice();
+                if (targetIdx < 0) {
+                  var freeIdx = next.findIndex(function (pl, i) { return i > 0 && !pl.peerId; });
+                  if (freeIdx < 0) freeIdx = next.findIndex(function (pl) { return !pl.peerId; });
+                  if (freeIdx >= 0) {
+                    targetIdx = freeIdx;
+                    next[freeIdx] = Object.assign({}, next[freeIdx], {
+                      peerId: senderPeerId,
+                      name: next[freeIdx].name || ("Freund " + (freeIdx + 1)),
+                      ready: false
+                    });
+                  }
+                }
+                if (targetIdx >= 0) peerToSeatRef.current[senderPeerId] = targetIdx;
+                setTimeout(function () { broadcastSnapshot(next); }, 30);
+                return next;
+              });
+            } else if (action.type === "SET_READY" || action.type === "ready") {
+              var nextReady = Boolean(action.ready);
+              setPlayers(function (prev) {
+                var targetIdx = prev.findIndex(function (pl) { return pl.peerId === senderPeerId; });
+                if (targetIdx < 0 && typeof seatIdx === "number" && seatIdx > 0 && seatIdx < prev.length) {
+                  targetIdx = seatIdx;
+                }
+                if (targetIdx < 0) return prev;
+                var next = prev.map(function (pl, idx) {
+                  return idx === targetIdx ? Object.assign({}, pl, { peerId: pl.peerId || senderPeerId, ready: nextReady }) : pl;
                 });
                 setTimeout(function () { broadcastSnapshot(next); }, 30);
                 return next;
               });
-            } else if (action.type === "SET_NAME") {
+            } else if (action.type === "SET_NAME" || action.type === "name") {
               setPlayers(function (prev) {
-                var next = prev.map(function (pl) {
-                  return pl.peerId === senderPeerId ? Object.assign({}, pl, { name: String(action.name || pl.name) }) : pl;
+                var targetIdx = prev.findIndex(function (pl) { return pl.peerId === senderPeerId; });
+                if (targetIdx < 0 && typeof seatIdx === "number" && seatIdx > 0 && seatIdx < prev.length) {
+                  targetIdx = seatIdx;
+                }
+                if (targetIdx < 0) return prev;
+                var next = prev.map(function (pl, idx) {
+                  return idx === targetIdx ? Object.assign({}, pl, { peerId: pl.peerId || senderPeerId, name: String(action.name || pl.name) }) : pl;
                 });
                 setTimeout(function () { broadcastSnapshot(next); }, 30);
                 return next;
               });
-            } else if (action.type === "SET_COLOR") {
+            } else if (action.type === "SET_COLOR" || action.type === "color") {
               setPlayers(function (prev) {
-                var taken = new Set(prev.filter(function (pl) { return pl.peerId !== senderPeerId; }).map(function (pl) { return pl.color.id; }));
+                var targetIdx = prev.findIndex(function (pl) { return pl.peerId === senderPeerId; });
+                if (targetIdx < 0 && typeof seatIdx === "number" && seatIdx > 0 && seatIdx < prev.length) {
+                  targetIdx = seatIdx;
+                }
+                if (targetIdx < 0) return prev;
+                var taken = new Set(prev.filter(function (pl, i) { return i !== targetIdx; }).map(function (pl) { return pl.color.id; }));
                 if (action.color && taken.has(action.color.id)) return prev;
-                var next = prev.map(function (pl) {
-                  return pl.peerId === senderPeerId ? Object.assign({}, pl, { color: action.color, ready: false }) : pl;
+                var next = prev.map(function (pl, idx) {
+                  return idx === targetIdx ? Object.assign({}, pl, { peerId: pl.peerId || senderPeerId, color: action.color, ready: false }) : pl;
                 });
                 setTimeout(function () { broadcastSnapshot(next); }, 30);
                 return next;
@@ -2178,9 +2233,12 @@
               setPlayers(function (prev) {
                 var existingIdx = prev.findIndex(function (pl) { return pl.peerId === remotePeerId; });
                 var next = prev.slice();
+                var assignedIdx = existingIdx;
                 if (existingIdx < 0) {
-                  var freeIdx = next.findIndex(function (pl) { return !pl.peerId; });
+                  var freeIdx = next.findIndex(function (pl, i) { return i > 0 && !pl.peerId; });
+                  if (freeIdx < 0) freeIdx = next.findIndex(function (pl) { return !pl.peerId; });
                   if (freeIdx >= 0) {
+                    assignedIdx = freeIdx;
                     next[freeIdx] = Object.assign({}, next[freeIdx], {
                       peerId: remotePeerId,
                       name: "Freund " + (freeIdx + 1),
@@ -2188,7 +2246,23 @@
                     });
                   }
                 }
-                setTimeout(function () { broadcastSnapshot(next); }, 60);
+                if (assignedIdx >= 0) peerToSeatRef.current[remotePeerId] = assignedIdx;
+                setTimeout(function () {
+                  try {
+                    conn.send({
+                      type: "SNAPSHOT",
+                      lobbyType: "lobby_state",
+                      hostCode: lobbyCodeRef.current,
+                      roomName: (next[0] && next[0].name) || "Host",
+                      phase: stateRef.current ? stateRef.current.phase : "lobby",
+                      lobbyCode: lobbyCodeRef.current,
+                      playerCount: next.length,
+                      players: next,
+                      assignedSeatIdx: assignedIdx
+                    });
+                  } catch (e) {}
+                  broadcastSnapshot(next);
+                }, 60);
                 return next;
               });
               setOnlineStatus("Verbunden (" + (Object.keys(hostConnsRef.current).length + 1) + " Geräte)");
@@ -2275,6 +2349,7 @@
             setLobbyCode(code);
             setJoinCodeInput(code);
             setOnlineRole("client");
+            setMySeatIndex(1);
             setOnlineStatus("Verbinde mit " + code + "...");
 
             var clientId = localClientIdRef.current;
@@ -2542,6 +2617,12 @@
                 maxPlayers: playerCount,
                 status: "Läuft",
                 updatedAt: Date.now()
+              });
+              Object.keys(hostConnsRef.current).forEach(function (pid) {
+                var c = hostConnsRef.current[pid];
+                if (c && c.open) {
+                  try { c.send({ type: "start_game", hostCode: lobbyCode, phase: "playing" }); } catch (e) {}
+                }
               });
               setTimeout(function () { broadcastSnapshot(); }, 60);
             }
@@ -3597,11 +3678,13 @@
                   "div",
                   { className: "space-y-2.5" },
                   players.map(function (p, idx) {
+                    var fallbackClientSeat = mySeatIndex > 0 ? mySeatIndex : (players.length > 1 ? 1 : 0);
                     var isMySeat =
                       mode === "local" ||
                       onlineRole === "none" ||
                       (isHost && idx === 0) ||
-                      (isClient && p.peerId === localPeerId);
+                      (isClient && (p.peerId === localPeerId || (!p.peerId && idx === fallbackClientSeat) || (p.peerId !== "host" && idx === mySeatIndex)));
+                    var effectiveSeatIdx = isClient ? (p.peerId === localPeerId ? idx : fallbackClientSeat) : idx;
                     return h(
                       "div",
                       { key: p.id, className: "bg-slate-800/70 border border-slate-700 rounded-xl p-2.5 space-y-2" },
@@ -3619,7 +3702,7 @@
                             onChange: function (ev) {
                               var val = ev.target.value;
                               if (isClient && isMySeat) {
-                                sendClientAction({ type: "SET_NAME", name: val });
+                                sendClientAction({ type: "SET_NAME", name: val, seatIdx: effectiveSeatIdx });
                               }
                               updatePlayer(idx, function (pl) { return Object.assign({}, pl, { name: val }); });
                             },
@@ -3634,7 +3717,7 @@
                             onClick: function () {
                               var nextReady = !p.ready;
                               if (isClient && isMySeat) {
-                                sendClientAction({ type: "SET_READY", ready: nextReady });
+                                sendClientAction({ type: "SET_READY", ready: nextReady, seatIdx: effectiveSeatIdx });
                               }
                               updatePlayer(idx, function (pl) { return Object.assign({}, pl, { ready: nextReady }); });
                             },
@@ -3654,7 +3737,7 @@
                               key: col.id, type: "button", disabled: disabled,
                               onClick: function () {
                                 if (isClient && isMySeat) {
-                                  sendClientAction({ type: "SET_COLOR", color: col });
+                                  sendClientAction({ type: "SET_COLOR", color: col, seatIdx: effectiveSeatIdx });
                                 }
                                 updatePlayer(idx, function (pl) { return Object.assign({}, pl, { color: col, ready: false }); });
                               },
