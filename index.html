@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mensch rast doch nicht aus! (2–8 Spieler)</title>
+    <title>Mensch rast doch nicht aus! (2–8 Spieler · Online)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -216,64 +216,48 @@
         var BOMB_IMPACT_TIME = BOMB_DROP_DELAY + BOMB_FALL_DURATION;
         var BOMB_EXPLOSION_DURATION = 1300;
 
-        // Online Registry & Signaling constants
-        var LOBBY_REGISTRY_KEY = "mrdna_online_hosts_v1";
-        var LOBBY_CHANNEL_NAME = "mrdna_lobby_channel_v1";
-        var PEER_PREFIX = "mrdna-host-";
+        // Online Room Discovery / Transport helpers
+        var ROOM_REGISTRY_KEY = "mrdna_hosted_rooms_v1";
+        var BROADCAST_CHANNEL_NAME = "mrdna_online_lobby_v1";
 
-        function getClientId() {
+        function readHostedRoomsRegistry() {
           try {
-            var existing = sessionStorage.getItem("mrdna_client_id");
-            if (existing) return existing;
-            var id = "c-" + Math.random().toString(36).slice(2, 9);
-            sessionStorage.setItem("mrdna_client_id", id);
-            return id;
-          } catch (e) {
-            return "c-" + Math.random().toString(36).slice(2, 9);
-          }
-        }
-
-        function generateRoomCode() {
-          var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-          var code = "";
-          for (var i = 0; i < 6; i++) {
-            code += chars[Math.floor(Math.random() * chars.length)];
-          }
-          return code;
-        }
-
-        function readHostRegistry() {
-          try {
-            var raw = localStorage.getItem(LOBBY_REGISTRY_KEY);
-            var parsed = raw ? JSON.parse(raw) : [];
-            if (!Array.isArray(parsed)) return [];
+            var raw = localStorage.getItem(ROOM_REGISTRY_KEY);
+            var list = raw ? JSON.parse(raw) : [];
+            if (!Array.isArray(list)) return [];
             var now = Date.now();
-            return parsed.filter(function (hItem) {
-              return hItem && hItem.code && now - (hItem.updatedAt || 0) < 120000;
-            });
+            return list.filter(function (r) { return r && r.roomCode && (now - (r.updatedAt || 0) < 1000 * 60 * 30); });
           } catch (e) {
             return [];
           }
         }
 
-        function writeHostRegistry(list) {
+        function upsertHostedRoomRegistry(entry) {
           try {
-            localStorage.setItem(LOBBY_REGISTRY_KEY, JSON.stringify(list));
+            var list = readHostedRoomsRegistry().filter(function (r) { return r.roomCode !== entry.roomCode; });
+            list.unshift(Object.assign({}, entry, { updatedAt: Date.now() }));
+            localStorage.setItem(ROOM_REGISTRY_KEY, JSON.stringify(list.slice(0, 20)));
           } catch (e) {}
         }
 
-        function upsertHostInRegistry(entry) {
-          var list = readHostRegistry();
-          var filtered = list.filter(function (item) { return item.code !== entry.code; });
-          filtered.unshift(entry);
-          writeHostRegistry(filtered.slice(0, 20));
-          return filtered.slice(0, 20);
+        function removeHostedRoomRegistry(roomCode) {
+          try {
+            var list = readHostedRoomsRegistry().filter(function (r) { return r.roomCode !== roomCode; });
+            localStorage.setItem(ROOM_REGISTRY_KEY, JSON.stringify(list));
+          } catch (e) {}
         }
 
-        function removeHostFromRegistry(code) {
-          var list = readHostRegistry().filter(function (item) { return item.code !== code; });
-          writeHostRegistry(list);
-          return list;
+        function generateRoomCode() {
+          var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+          var code = "MRDNA-";
+          for (var i = 0; i < 4; i++) {
+            code += chars.charAt(Math.floor(Math.random() * chars.length));
+          }
+          return code;
+        }
+
+        function toPeerId(roomCode) {
+          return "mrdna-host-" + String(roomCode || "").toLowerCase().replace(/[^a-z0-9-]/g, "");
         }
 
         function getTrackCoords(index) {
@@ -422,25 +406,30 @@
           return self.props.children;
         };
 
+        function createPlayerSlot(idx, peerId, name) {
+          var col = PLAYER_COLORS[idx % PLAYER_COLORS.length];
+          return {
+            id: "p-" + idx,
+            peerId: peerId || null,
+            name: name || ("Spieler " + (idx + 1)),
+            color: col,
+            ready: false,
+            passes: 0,
+            drunkTurns: 0,
+            drunkStartRound: null,
+            inventory: [],
+            pawns: [
+              { id: 0, zone: "bus", pos: 0, progress: 0 },
+              { id: 1, zone: "bus", pos: 0, progress: 0 },
+              { id: 2, zone: "bus", pos: 0, progress: 0 },
+              { id: 3, zone: "bus", pos: 0, progress: 0 }
+            ]
+          };
+        }
+
         function createInitialPlayers(count) {
           return Array.from({ length: count }, function (_, idx) {
-            return {
-              id: "p-" + idx,
-              clientId: null,
-              name: "Spieler " + (idx + 1),
-              color: PLAYER_COLORS[idx],
-              ready: false,
-              passes: 0,
-              drunkTurns: 0,
-              drunkStartRound: null,
-              inventory: [],
-              pawns: [
-                { id: 0, zone: "bus", pos: 0, progress: 0 },
-                { id: 1, zone: "bus", pos: 0, progress: 0 },
-                { id: 2, zone: "bus", pos: 0, progress: 0 },
-                { id: 3, zone: "bus", pos: 0, progress: 0 }
-              ]
-            };
+            return createPlayerSlot(idx, null, "Spieler " + (idx + 1));
           });
         }
 
@@ -1826,20 +1815,18 @@
         }
 
         function App() {
-          var clientId = useMemo(function () { return getClientId(); }, []);
-
           var _phase = useState("lobby"); var phase = _phase[0]; var setPhase = _phase[1];
-          var _mode = useState("local"); var mode = _mode[0]; var setMode = _mode[1];
-          var _onlineRole = useState("none"); var onlineRole = _onlineRole[0]; var setOnlineRole = _onlineRole[1]; // "none" | "host" | "guest"
-          var _roomCode = useState("MRDNA-8P"); var roomCode = _roomCode[0]; var setRoomCode = _roomCode[1];
-          var _roomName = useState("Runde bei Uwe"); var roomName = _roomName[0]; var setRoomName = _roomName[1];
+          var _mode = useState("online"); var mode = _mode[0]; var setMode = _mode[1];
+          var _onlineRole = useState("none"); var onlineRole = _onlineRole[0]; var setOnlineRole = _onlineRole[1]; // "none" | "host" | "client"
+          var _roomCode = useState(function () { return generateRoomCode(); }); var roomCode = _roomCode[0]; var setRoomCode = _roomCode[1];
           var _joinCodeInput = useState(""); var joinCodeInput = _joinCodeInput[0]; var setJoinCodeInput = _joinCodeInput[1];
-          var _mySeatIndex = useState(0); var mySeatIndex = _mySeatIndex[0]; var setMySeatIndex = _mySeatIndex[1];
-          var _hostRooms = useState(function () { return readHostRegistry(); }); var hostRooms = _hostRooms[0]; var setHostRooms = _hostRooms[1];
-          var _peerStatus = useState("Bereit"); var peerStatus = _peerStatus[0]; var setPeerStatus = _peerStatus[1];
+          var _maxPlayers = useState(4); var maxPlayers = _maxPlayers[0]; var setMaxPlayers = _maxPlayers[1];
+          var _localSeatIndex = useState(0); var localSeatIndex = _localSeatIndex[0]; var setLocalSeatIndex = _localSeatIndex[1];
+          var _connStatus = useState("Bereit"); var connStatus = _connStatus[0]; var setConnStatus = _connStatus[1];
+          var _hostedRooms = useState(function () { return readHostedRoomsRegistry(); }); var hostedRooms = _hostedRooms[0]; var setHostedRooms = _hostedRooms[1];
 
           var _playerCount = useState(8); var playerCount = _playerCount[0]; var setPlayerCount = _playerCount[1];
-          var _players = useState(function () { return createInitialPlayers(8); }); var players = _players[0]; var setPlayers = _players[1];
+          var _players = useState(function () { return createInitialPlayers(4); }); var players = _players[0]; var setPlayers = _players[1];
           var _force2D = useState(false); var force2D = _force2D[0]; var setForce2D = _force2D[1];
 
           var _currentTurn = useState(0); var currentTurn = _currentTurn[0]; var setCurrentTurn = _currentTurn[1];
@@ -1855,22 +1842,6 @@
 
           var _overlayQueue = useState([]); var overlayQueue = _overlayQueue[0]; var setOverlayQueue = _overlayQueue[1];
           var currentOverlay = overlayQueue.length > 0 ? overlayQueue[0] : null;
-
-          function enqueueOverlay(item) {
-            setOverlayQueue(function (prev) { return prev.concat([item]); });
-          }
-
-          function confirmCurrentOverlay() {
-            setOverlayQueue(function (prev) {
-              if (prev.length === 0) return prev;
-              var head = prev[0];
-              var rest = prev.slice(1);
-              if (typeof head.onConfirm === "function") {
-                head.onConfirm();
-              }
-              return rest;
-            });
-          }
 
           // Goldener Pasch
           var _paschPawnSelection = useState(false); var paschPawnSelection = _paschPawnSelection[0]; var setPaschPawnSelection = _paschPawnSelection[1];
@@ -1910,409 +1881,506 @@
           var _banner = useState(""); var banner = _banner[0]; var setBanner = _banner[1];
           var _pawnVisualOverride = useState({}); var pawnVisualOverride = _pawnVisualOverride[0]; var setPawnVisualOverride = _pawnVisualOverride[1];
 
+          var _zuhauseTargetSelection = useState(false); var zuhauseTargetSelection = _zuhauseTargetSelection[0]; var setZuhauseTargetSelection = _zuhauseTargetSelection[1];
+
           var movingRef = useRef(false);
           var rollLockRef = useRef(false);
           var rollsUsedNoPawnRef = useRef(0);
           var rollTimeoutRef = useRef(null);
           var bombOverlayTimeoutRef = useRef(null);
 
-          // Networking refs
-          var bcRef = useRef(null);
+          // PeerJS + BroadcastChannel refs
+          var myPeerIdRef = useRef("peer-" + Math.random().toString(36).slice(2, 9));
           var peerRef = useRef(null);
-          var hostConnsRef = useRef({}); // peerId -> conn
-          var guestHostConnRef = useRef(null);
-          var onlineRoleRef = useRef("none");
+          var hostConnsRef = useRef({}); // peerId -> DataConnection
+          var clientConnRef = useRef(null);
+          var bcRef = useRef(null);
+          var latestStateRef = useRef(null);
+          var onlineRoleRef = useRef(onlineRole);
           onlineRoleRef.current = onlineRole;
+          var localSeatIndexRef = useRef(localSeatIndex);
+          localSeatIndexRef.current = localSeatIndex;
           var roomCodeRef = useRef(roomCode);
           roomCodeRef.current = roomCode;
-          var mySeatRef = useRef(mySeatIndex);
-          mySeatRef.current = mySeatIndex;
+          var maxPlayersRef = useRef(maxPlayers);
+          maxPlayersRef.current = maxPlayers;
+          var modeRef = useRef(mode);
+          modeRef.current = mode;
 
-          // Latest state snapshot ref for host broadcasts
-          var latestStateRef = useRef(null);
-          var playersRef = useRef(players);
-          playersRef.current = players;
+          // Keep latest state snapshot for Host broadcast
+          latestStateRef.current = {
+            phase: phase,
+            maxPlayers: maxPlayers,
+            players: players,
+            currentTurn: currentTurn,
+            roundCounter: roundCounter,
+            turnsTakenInRound: turnsTakenInRound,
+            diceState: diceState,
+            rollsLeft: rollsLeft,
+            canRollAgain: canRollAgain,
+            hasMovedThisRoll: hasMovedThisRoll,
+            hasRolledThisTurn: hasRolledThisTurn,
+            packages: packages,
+            dirtyFields: dirtyFields,
+            poopTiles: poopTiles,
+            banner: banner,
+            overlayQueue: overlayQueue.map(function (ov) {
+              return { type: ov.type, stage: ov.stage, mode: ov.mode, title: ov.title, message: ov.message, confirmLabel: ov.confirmLabel, colorHex: ov.colorHex, data: ov.data };
+            }),
+            bombTargetTile: bombTargetTile,
+            bombStrike: bombStrike,
+            airDrop: airDrop,
+            pendingCurses: pendingCurses
+          };
 
-          var activePlayer = players[currentTurn] || players[0];
-          var myPlayer = players[mySeatIndex] || activePlayer;
-          var isOnline = mode === "online" && onlineRole !== "none";
-          var isHostAuthority = mode !== "online" || onlineRole === "host";
-          var isMyTurn = mode !== "online" ? true : currentTurn === mySeatIndex;
-
-          var takenColors = useMemo(function () {
-            return new Set(players.map(function (p) { return p.color.id; }));
-          }, [players]);
-          var allReady = players.length >= 2 && players.every(function (p) { return p.ready; });
-
-          // BroadcastChannel registry sync for visible hosts
-          useEffect(function () {
-            var bc = null;
-            try {
-              if ("BroadcastChannel" in window) {
-                bc = new BroadcastChannel(LOBBY_CHANNEL_NAME);
-                bcRef.current = bc;
-                bc.onmessage = function (ev) {
-                  var msg = ev && ev.data;
-                  if (!msg || !msg.type) return;
-                  if (msg.type === "host_announce" && msg.host) {
-                    setHostRooms(upsertHostInRegistry(msg.host));
-                  } else if (msg.type === "host_remove" && msg.code) {
-                    setHostRooms(removeHostFromRegistry(msg.code));
-                  } else if (msg.type === "join_request" && onlineRoleRef.current === "host" && msg.code === roomCodeRef.current) {
-                    handleGuestJoinRequest(msg.clientId, msg.name, null);
-                  } else if (msg.type === "join_accepted" && onlineRoleRef.current === "guest" && msg.code === roomCodeRef.current && msg.clientId === clientId) {
-                    setMySeatIndex(msg.seatIndex);
-                    setPeerStatus("Verbunden (Broadcast)");
-                  } else if (msg.type === "state_sync" && onlineRoleRef.current === "guest" && msg.code === roomCodeRef.current) {
-                    applyRemoteSnapshot(msg.snapshot);
-                  } else if (msg.type === "guest_action" && onlineRoleRef.current === "host" && msg.code === roomCodeRef.current) {
-                    handleRemoteActionAtHost(msg.seatIndex, msg.action, msg.payload);
-                  }
-                };
+          function broadcastHostSnapshot(overrideSnapshot) {
+            if (modeRef.current !== "online" || onlineRoleRef.current !== "host") return;
+            var snap = overrideSnapshot || latestStateRef.current;
+            if (!snap) return;
+            var payload = { type: "STATE_SNAPSHOT", roomCode: roomCodeRef.current, snapshot: snap };
+            Object.keys(hostConnsRef.current).forEach(function (pid) {
+              var c = hostConnsRef.current[pid];
+              if (c && c.open) {
+                try { c.send(payload); } catch (e) {}
               }
-            } catch (e) {}
-
-            function onStorage(e) {
-              if (e && e.key === LOBBY_REGISTRY_KEY) {
-                setHostRooms(readHostRegistry());
-              }
+            });
+            if (bcRef.current) {
+              try { bcRef.current.postMessage(payload); } catch (e) {}
             }
-            window.addEventListener("storage", onStorage);
-
-            var interval = setInterval(function () {
-              setHostRooms(readHostRegistry());
-              if (onlineRoleRef.current === "host" && latestStateRef.current) {
-                var snap = latestStateRef.current;
-                var entry = {
-                  code: roomCodeRef.current,
-                  name: snap.roomName || "Online-Runde",
-                  playerCount: snap.players.length,
-                  readyCount: snap.players.filter(function (p) { return p.ready; }).length,
-                  phase: snap.phase,
-                  updatedAt: Date.now()
-                };
-                upsertHostInRegistry(entry);
-                if (bcRef.current) {
-                  try { bcRef.current.postMessage({ type: "host_announce", host: entry }); } catch (e) {}
-                }
-              }
-            }, 4000);
-
-            return function () {
-              clearInterval(interval);
-              window.removeEventListener("storage", onStorage);
-              if (bc) {
-                try { bc.close(); } catch (e) {}
-              }
-            };
-          }, [clientId]);
-
-          function buildSnapshot() {
-            return {
+            upsertHostedRoomRegistry({
               roomCode: roomCodeRef.current,
-              roomName: roomName,
-              phase: phase,
-              playerCount: players.length,
-              players: players,
-              currentTurn: currentTurn,
-              roundCounter: roundCounter,
-              turnsTakenInRound: turnsTakenInRound,
-              diceState: diceState,
-              isRolling: isRolling,
-              rollsLeft: rollsLeft,
-              canRollAgain: canRollAgain,
-              hasMovedThisRoll: hasMovedThisRoll,
-              hasRolledThisTurn: hasRolledThisTurn,
-              pendingPaschSelect: pendingPaschSelect,
-              overlayQueue: overlayQueue.map(function (ov) {
-                return { type: ov.type, stage: ov.stage, mode: ov.mode, title: ov.title, message: ov.message, confirmLabel: ov.confirmLabel, colorHex: ov.colorHex, data: ov.data };
-              }),
-              packages: packages,
-              dirtyFields: dirtyFields,
-              poopTiles: poopTiles,
-              pendingCurses: pendingCurses,
-              bombStrike: bombStrike,
-              banner: banner,
-              updatedAt: Date.now()
-            };
+              hostName: (snap.players && snap.players[0] && snap.players[0].name) || "Host",
+              playerCount: (snap.players && snap.players.length) || 0,
+              maxPlayers: snap.maxPlayers || maxPlayersRef.current,
+              phase: snap.phase
+            });
           }
 
-          function applyRemoteSnapshot(snap) {
+          function applySnapshotOnClient(snap) {
             if (!snap) return;
-            if (snap.roomName) setRoomName(snap.roomName);
-            if (snap.phase) setPhase(snap.phase);
-            if (typeof snap.playerCount === "number") setPlayerCount(snap.playerCount);
+            if (typeof snap.maxPlayers === "number") setMaxPlayers(snap.maxPlayers);
             if (Array.isArray(snap.players)) {
               setPlayers(snap.players);
-              var myIdx = snap.players.findIndex(function (p) { return p.clientId === clientId; });
-              if (myIdx >= 0) {
-                setMySeatIndex(myIdx);
-                mySeatRef.current = myIdx;
-              }
+              var myIdx = snap.players.findIndex(function (p) { return p.peerId === myPeerIdRef.current; });
+              if (myIdx >= 0) setLocalSeatIndex(myIdx);
             }
             if (typeof snap.currentTurn === "number") setCurrentTurn(snap.currentTurn);
             if (typeof snap.roundCounter === "number") setRoundCounter(snap.roundCounter);
             if (typeof snap.turnsTakenInRound === "number") setTurnsTakenInRound(snap.turnsTakenInRound);
             if (snap.diceState) setDiceState(snap.diceState);
-            if (typeof snap.isRolling === "boolean") {
-              setIsRolling(snap.isRolling);
-              rollLockRef.current = snap.isRolling;
-            }
             if (typeof snap.rollsLeft === "number") setRollsLeft(snap.rollsLeft);
             if (typeof snap.canRollAgain === "boolean") setCanRollAgain(snap.canRollAgain);
             if (typeof snap.hasMovedThisRoll === "boolean") setHasMovedThisRoll(snap.hasMovedThisRoll);
             if (typeof snap.hasRolledThisTurn === "boolean") setHasRolledThisTurn(snap.hasRolledThisTurn);
-            if (typeof snap.pendingPaschSelect === "boolean") setPendingPaschSelect(snap.pendingPaschSelect);
-            if (Array.isArray(snap.overlayQueue)) setOverlayQueue(snap.overlayQueue);
-            if (Array.isArray(snap.packages)) setPackages(snap.packages);
+            if (Array.isArray(snap.packages)) { packagesRef.current = snap.packages; setPackages(snap.packages); }
             if (Array.isArray(snap.dirtyFields)) setDirtyFields(snap.dirtyFields);
-            if (snap.poopTiles) setPoopTiles(snap.poopTiles);
-            if (snap.pendingCurses) setPendingCurses(snap.pendingCurses);
-            setBombStrike(snap.bombStrike || null);
+            if (snap.poopTiles) { poopTilesRef.current = snap.poopTiles; setPoopTiles(snap.poopTiles); }
             if (typeof snap.banner === "string") setBanner(snap.banner);
+            if (Array.isArray(snap.overlayQueue)) {
+              setOverlayQueue(snap.overlayQueue.map(function (ov) {
+                return Object.assign({}, ov, {
+                  onConfirm: function () {
+                    sendClientAction({ type: "CONFIRM_OVERLAY" });
+                  }
+                });
+              }));
+            }
+            setBombTargetTile(snap.bombTargetTile != null ? snap.bombTargetTile : null);
+            setBombStrike(snap.bombStrike || null);
+            setAirDrop(snap.airDrop || null);
+            if (snap.pendingCurses) setPendingCurses(snap.pendingCurses);
+            if (snap.phase) setPhase(snap.phase);
           }
 
-          var snapMemo = useMemo(buildSnapshot, [
-            roomName, phase, playerCount, players, currentTurn, roundCounter, turnsTakenInRound,
-            diceState, isRolling, rollsLeft, canRollAgain, hasMovedThisRoll, hasRolledThisTurn,
-            pendingPaschSelect, overlayQueue, packages, dirtyFields, poopTiles, pendingCurses, bombStrike, banner
-          ]);
-          latestStateRef.current = snapMemo;
-
-          // Broadcast state from Host to all connected guests
-          useEffect(function () {
-            if (mode !== "online" || onlineRole !== "host") return;
-            var msg = { type: "state_sync", code: roomCode, snapshot: snapMemo };
-            Object.keys(hostConnsRef.current).forEach(function (peerId) {
-              var conn = hostConnsRef.current[peerId];
-              if (conn && conn.open) {
-                try { conn.send(msg); } catch (e) {}
-              }
-            });
-            if (bcRef.current) {
-              try { bcRef.current.postMessage(msg); } catch (e) {}
+          function sendClientAction(action) {
+            if (modeRef.current !== "online") return;
+            if (onlineRoleRef.current === "host") {
+              handleHostReceivedAction(myPeerIdRef.current, action);
+              return;
             }
-            var entry = {
-              code: roomCode,
-              name: roomName || "Online-Runde",
-              playerCount: players.length,
-              readyCount: players.filter(function (p) { return p.ready; }).length,
-              phase: phase,
-              updatedAt: Date.now()
+            var msg = {
+              type: "CLIENT_ACTION",
+              roomCode: roomCodeRef.current,
+              peerId: myPeerIdRef.current,
+              action: action
             };
-            setHostRooms(upsertHostInRegistry(entry));
-          }, [mode, onlineRole, roomCode, snapMemo]);
-
-          function handleGuestJoinRequest(guestClientId, guestName, conn) {
-            setPlayers(function (prev) {
-              var existingIdx = prev.findIndex(function (p) { return p.clientId === guestClientId; });
-              if (existingIdx >= 0) {
-                if (conn && conn.open) {
-                  try { conn.send({ type: "join_accepted", code: roomCodeRef.current, clientId: guestClientId, seatIndex: existingIdx, snapshot: latestStateRef.current }); } catch (e) {}
-                }
-                return prev;
-              }
-              var next = prev.slice();
-              var freeSlot = next.findIndex(function (p) { return !p.clientId && p.name.indexOf("Spieler ") === 0 && p.ready === false; });
-              if (freeSlot < 0 && next.length < 8) {
-                var usedColorIds = new Set(next.map(function (p) { return p.color.id; }));
-                var freeColor = PLAYER_COLORS.find(function (c) { return !usedColorIds.has(c.id); }) || PLAYER_COLORS[next.length % PLAYER_COLORS.length];
-                freeSlot = next.length;
-                next.push({
-                  id: "p-" + freeSlot,
-                  clientId: guestClientId,
-                  name: guestName || "Gast " + (freeSlot + 1),
-                  color: freeColor,
-                  ready: false,
-                  passes: 0,
-                  drunkTurns: 0,
-                  drunkStartRound: null,
-                  inventory: [],
-                  pawns: [
-                    { id: 0, zone: "bus", pos: 0, progress: 0 },
-                    { id: 1, zone: "bus", pos: 0, progress: 0 },
-                    { id: 2, zone: "bus", pos: 0, progress: 0 },
-                    { id: 3, zone: "bus", pos: 0, progress: 0 }
-                  ]
-                });
-                setPlayerCount(next.length);
-              } else if (freeSlot >= 0) {
-                next[freeSlot] = Object.assign({}, next[freeSlot], {
-                  clientId: guestClientId,
-                  name: guestName || next[freeSlot].name,
-                  ready: false
-                });
-              } else {
-                return prev;
-              }
-
-              if (conn && conn.open) {
-                try { conn.send({ type: "join_accepted", code: roomCodeRef.current, clientId: guestClientId, seatIndex: freeSlot, snapshot: latestStateRef.current }); } catch (e) {}
-              }
-              if (bcRef.current) {
-                try { bcRef.current.postMessage({ type: "join_accepted", code: roomCodeRef.current, clientId: guestClientId, seatIndex: freeSlot }); } catch (e) {}
-              }
-              setBanner((guestName || "Mitspieler") + " ist der Lobby beigetreten!");
-              return next;
-            });
-          }
-
-          function sendActionToHost(action, payload) {
-            if (mode !== "online" || onlineRole === "host") return;
-            var msg = { type: "guest_action", code: roomCodeRef.current, seatIndex: mySeatRef.current, clientId: clientId, action: action, payload: payload || {} };
-            if (guestHostConnRef.current && guestHostConnRef.current.open) {
-              try { guestHostConnRef.current.send(msg); } catch (e) {}
+            if (clientConnRef.current && clientConnRef.current.open) {
+              try { clientConnRef.current.send(msg); } catch (e) {}
             }
             if (bcRef.current) {
               try { bcRef.current.postMessage(msg); } catch (e) {}
             }
           }
 
-          function createOnlineHost() {
+          // BroadcastChannel discovery & fallback transport
+          useEffect(function () {
+            if (typeof BroadcastChannel === "undefined") return;
+            var bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+            bcRef.current = bc;
+            bc.onmessage = function (ev) {
+              var data = ev && ev.data;
+              if (!data || !data.type) return;
+              if (data.type === "ROOM_ANNOUNCE" && data.roomCode) {
+                upsertHostedRoomRegistry({
+                  roomCode: data.roomCode,
+                  hostName: data.hostName || "Host",
+                  playerCount: data.playerCount || 1,
+                  maxPlayers: data.maxPlayers || 4,
+                  phase: data.phase || "lobby"
+                });
+                setHostedRooms(readHostedRoomsRegistry());
+              } else if (data.type === "ROOM_QUERY" && onlineRoleRef.current === "host") {
+                var snap = latestStateRef.current;
+                bc.postMessage({
+                  type: "ROOM_ANNOUNCE",
+                  roomCode: roomCodeRef.current,
+                  hostName: (snap && snap.players && snap.players[0] && snap.players[0].name) || "Host",
+                  playerCount: (snap && snap.players && snap.players.length) || 1,
+                  maxPlayers: maxPlayersRef.current,
+                  phase: (snap && snap.phase) || "lobby"
+                });
+              } else if (data.type === "JOIN_REQUEST" && onlineRoleRef.current === "host" && data.roomCode === roomCodeRef.current) {
+                handleHostJoinRequest(data.peerId, data.name, null);
+              } else if (data.type === "LOBBY_UPDATE" && onlineRoleRef.current === "host" && data.roomCode === roomCodeRef.current) {
+                handleHostLobbyUpdate(data.peerId, data.patch);
+              } else if (data.type === "CLIENT_ACTION" && onlineRoleRef.current === "host" && data.roomCode === roomCodeRef.current) {
+                handleHostReceivedAction(data.peerId, data.action);
+              } else if (data.type === "JOIN_ACCEPTED" && data.peerId === myPeerIdRef.current && onlineRoleRef.current === "client") {
+                setLocalSeatIndex(data.seatIndex);
+                setConnStatus("Verbunden (Platz " + (data.seatIndex + 1) + ")");
+                if (data.snapshot) applySnapshotOnClient(data.snapshot);
+              } else if (data.type === "JOIN_REJECTED" && data.peerId === myPeerIdRef.current && onlineRoleRef.current === "client") {
+                setConnStatus(data.reason || "Raum voll");
+                setBanner(data.reason || "Beitritt abgelehnt: Raum voll.");
+              } else if (data.type === "STATE_SNAPSHOT" && data.roomCode === roomCodeRef.current && onlineRoleRef.current === "client") {
+                applySnapshotOnClient(data.snapshot);
+              }
+            };
+            bc.postMessage({ type: "ROOM_QUERY" });
+            var interval = setInterval(function () {
+              setHostedRooms(readHostedRoomsRegistry());
+              if (onlineRoleRef.current === "host") {
+                var snap = latestStateRef.current;
+                bc.postMessage({
+                  type: "ROOM_ANNOUNCE",
+                  roomCode: roomCodeRef.current,
+                  hostName: (snap && snap.players && snap.players[0] && snap.players[0].name) || "Host",
+                  playerCount: (snap && snap.players && snap.players.length) || 1,
+                  maxPlayers: maxPlayersRef.current,
+                  phase: (snap && snap.phase) || "lobby"
+                });
+              }
+            }, 3000);
+            return function () {
+              clearInterval(interval);
+              try { bc.close(); } catch (e) {}
+            };
+          }, []);
+
+          function cleanupPeerConnections() {
+            if (onlineRoleRef.current === "host" && roomCodeRef.current) {
+              removeHostedRoomRegistry(roomCodeRef.current);
+            }
+            hostConnsRef.current = {};
+            clientConnRef.current = null;
+            if (peerRef.current) {
+              try { peerRef.current.destroy(); } catch (e) {}
+              peerRef.current = null;
+            }
+          }
+
+          useEffect(function () {
+            return function () { cleanupPeerConnections(); };
+          }, []);
+
+          function handleHostJoinRequest(reqPeerId, reqName, conn) {
+            setPlayers(function (prev) {
+              var existingIdx = prev.findIndex(function (p) { return p.peerId === reqPeerId; });
+              if (existingIdx >= 0) {
+                var replyExisting = {
+                  type: "JOIN_ACCEPTED",
+                  peerId: reqPeerId,
+                  seatIndex: existingIdx,
+                  snapshot: Object.assign({}, latestStateRef.current, { players: prev })
+                };
+                if (conn && conn.open) { try { conn.send(replyExisting); } catch (e) {} }
+                if (bcRef.current) { try { bcRef.current.postMessage(replyExisting); } catch (e) {} }
+                return prev;
+              }
+              if (prev.length >= maxPlayersRef.current) {
+                var replyFull = { type: "JOIN_REJECTED", peerId: reqPeerId, reason: "Raum ist voll (max. " + maxPlayersRef.current + " Spieler)." };
+                if (conn && conn.open) { try { conn.send(replyFull); } catch (e) {} }
+                if (bcRef.current) { try { bcRef.current.postMessage(replyFull); } catch (e) {} }
+                return prev;
+              }
+              var usedColorIds = new Set(prev.map(function (p) { return p.color.id; }));
+              var freeColor = PLAYER_COLORS.find(function (c) { return !usedColorIds.has(c.id); }) || PLAYER_COLORS[prev.length % PLAYER_COLORS.length];
+              var newSlot = createPlayerSlot(prev.length, reqPeerId, reqName || ("Spieler " + (prev.length + 1)));
+              newSlot.color = freeColor;
+              var nextPlayers = prev.concat([newSlot]);
+              var nextSnap = Object.assign({}, latestStateRef.current, { players: nextPlayers });
+              var replyOk = { type: "JOIN_ACCEPTED", peerId: reqPeerId, seatIndex: prev.length, snapshot: nextSnap };
+              if (conn && conn.open) { try { conn.send(replyOk); } catch (e) {} }
+              if (bcRef.current) { try { bcRef.current.postMessage(replyOk); } catch (e) {} }
+              setTimeout(function () { broadcastHostSnapshot(nextSnap); }, 30);
+              return nextPlayers;
+            });
+          }
+
+          function handleHostLobbyUpdate(reqPeerId, patch) {
+            if (!patch) return;
+            setPlayers(function (prev) {
+              var idx = prev.findIndex(function (p) { return p.peerId === reqPeerId; });
+              if (idx < 0) return prev;
+              var nextPlayers = prev.map(function (pl, i) {
+                if (i !== idx) return pl;
+                var updated = Object.assign({}, pl);
+                if (typeof patch.name === "string") updated.name = patch.name.slice(0, 24);
+                if (patch.colorId) {
+                  var taken = prev.some(function (other, oi) { return oi !== idx && other.color.id === patch.colorId; });
+                  var foundCol = PLAYER_COLORS.find(function (c) { return c.id === patch.colorId; });
+                  if (!taken && foundCol) {
+                    updated.color = foundCol;
+                    updated.ready = false;
+                  }
+                }
+                if (typeof patch.ready === "boolean") updated.ready = patch.ready;
+                return updated;
+              });
+              var nextSnap = Object.assign({}, latestStateRef.current, { players: nextPlayers });
+              setTimeout(function () { broadcastHostSnapshot(nextSnap); }, 30);
+              return nextPlayers;
+            });
+          }
+
+          function handleHostReceivedAction(reqPeerId, action) {
+            if (!action || !action.type) return;
+            var snap = latestStateRef.current;
+            var actorIdx = snap.players.findIndex(function (p) { return p.peerId === reqPeerId; });
+            if (action.type === "CONFIRM_OVERLAY") {
+              confirmCurrentOverlay();
+              return;
+            }
+            if (actorIdx < 0 || actorIdx !== snap.currentTurn) return;
+            if (action.type === "ROLL_DICE") {
+              rollDice(Boolean(action.isGoldPasch));
+            } else if (action.type === "SELECT_PAWN") {
+              handleSelectPawn(actorIdx, action.pawnId);
+            } else if (action.type === "END_TURN") {
+              endTurn();
+            } else if (action.type === "USE_EXTRA") {
+              useExtra(action.extra, action.invIndex);
+            } else if (action.type === "WHEEL_AWARD") {
+              handleWheelAwardExtra(action.extra);
+            } else if (action.type === "PICK_BOMB_TILE") {
+              if (typeof action.tileIdx === "number") {
+                setBombTargetTile(action.tileIdx);
+                setBanner("💣 Feld " + action.tileIdx + " markiert (±5 Felder rot) – Einschlag bestätigen?");
+              }
+            } else if (action.type === "CONFIRM_BOMB") {
+              handleConfirmBomboklat();
+            } else if (action.type === "ARSH_TARGET") {
+              applyArschEffectToEnemy(action.targetIdx);
+            } else if (action.type === "ZUHAUSE_TARGET") {
+              activateZuhauseForTarget(action.targetPlayerIdx, action.targetPawnId);
+            } else if (action.type === "FLUCH_TARGET") {
+              setPendingCurses(function (prev) { var copy = Object.assign({}, prev); copy[action.targetIdx] = "fluch"; return copy; });
+              setFluchTargetSelection(false);
+              setBanner("Stille Falle aktiviert.");
+            } else if (action.type === "FLUCH_POST_CHOICE") {
+              if (action.activateNow) {
+                setFluchPostSpinChoice(false);
+                updatePlayer(actorIdx, function (p) {
+                  var lastIdx = p.inventory.map(function (it) { return it.id; }).lastIndexOf("fluch");
+                  if (lastIdx < 0) return p;
+                  return Object.assign({}, p, { inventory: p.inventory.filter(function (_, i) { return i !== lastIdx; }) });
+                });
+                setFluchTargetSelection(true);
+              } else {
+                setFluchPostSpinChoice(false);
+                setBanner("🖕 Du Hurensohn! bleibt im Lager.");
+              }
+            }
+          }
+
+          function createHostRoom(chosenMax) {
+            cleanupPeerConnections();
+            var clampedMax = Math.max(2, Math.min(8, chosenMax || maxPlayers));
             var code = generateRoomCode();
             setRoomCode(code);
-            roomCodeRef.current = code;
+            setMaxPlayers(clampedMax);
+            var hostSlot = createPlayerSlot(0, myPeerIdRef.current, "Host");
+            setPlayers([hostSlot]);
+            setLocalSeatIndex(0);
             setOnlineRole("host");
-            onlineRoleRef.current = "host";
-            setMySeatIndex(0);
-            mySeatRef.current = 0;
+            setConnStatus("Host aktiv");
 
-            var initial = createInitialPlayers(2);
-            initial[0] = Object.assign({}, initial[0], { clientId: clientId, name: "Host (Spieler 1)", ready: false });
-            setPlayerCount(2);
-            setPlayers(initial);
-            setPeerStatus("Host aktiv (Lokal + P2P)");
+            upsertHostedRoomRegistry({
+              roomCode: code,
+              hostName: "Host",
+              playerCount: 1,
+              maxPlayers: clampedMax,
+              phase: "lobby"
+            });
+            setHostedRooms(readHostedRoomsRegistry());
 
-            var entry = {
-              code: code,
-              name: roomName || "Online-Runde",
-              playerCount: 2,
-              readyCount: 0,
-              phase: "lobby",
-              updatedAt: Date.now()
-            };
-            setHostRooms(upsertHostInRegistry(entry));
             if (bcRef.current) {
-              try { bcRef.current.postMessage({ type: "host_announce", host: entry }); } catch (e) {}
+              try {
+                bcRef.current.postMessage({
+                  type: "ROOM_ANNOUNCE",
+                  roomCode: code,
+                  hostName: "Host",
+                  playerCount: 1,
+                  maxPlayers: clampedMax,
+                  phase: "lobby"
+                });
+              } catch (e) {}
             }
 
             if (window.Peer) {
               try {
-                if (peerRef.current) { try { peerRef.current.destroy(); } catch (e) {} }
-                var peer = new Peer(PEER_PREFIX + code);
+                var peer = new Peer(toPeerId(code));
                 peerRef.current = peer;
-                peer.on("open", function () { setPeerStatus("Host online (P2P bereit)"); });
+                peer.on("open", function () { setConnStatus("Host online (" + code + ")"); });
                 peer.on("connection", function (conn) {
                   hostConnsRef.current[conn.peer] = conn;
-                  conn.on("data", function (data) {
-                    if (!data || !data.type) return;
-                    if (data.type === "join_request") {
-                      handleGuestJoinRequest(data.clientId, data.name, conn);
-                    } else if (data.type === "guest_action") {
-                      handleRemoteActionAtHost(data.seatIndex, data.action, data.payload);
+                  conn.on("data", function (msg) {
+                    if (!msg || !msg.type) return;
+                    if (msg.type === "JOIN_REQUEST") {
+                      handleHostJoinRequest(msg.peerId, msg.name, conn);
+                    } else if (msg.type === "LOBBY_UPDATE") {
+                      handleHostLobbyUpdate(msg.peerId, msg.patch);
+                    } else if (msg.type === "CLIENT_ACTION") {
+                      handleHostReceivedAction(msg.peerId, msg.action);
                     }
                   });
                   conn.on("close", function () { delete hostConnsRef.current[conn.peer]; });
                 });
-                peer.on("error", function () { setPeerStatus("Host aktiv (Broadcast-Fallback)"); });
-              } catch (e) {}
+                peer.on("error", function () { setConnStatus("Host (Lokal/Tab-Fallback)"); });
+              } catch (e) {
+                setConnStatus("Host (Lokal/Tab-Fallback)");
+              }
             }
           }
 
-          function joinOnlineHost(targetCode) {
-            var cleanCode = String(targetCode || "").trim().toUpperCase();
-            if (!cleanCode) return;
-            setRoomCode(cleanCode);
-            roomCodeRef.current = cleanCode;
-            setOnlineRole("guest");
-            onlineRoleRef.current = "guest";
-            setPeerStatus("Verbinde mit Host...");
+          function joinHostRoom(targetCode) {
+            var code = String(targetCode || joinCodeInput || "").trim().toUpperCase();
+            if (!code) return;
+            cleanupPeerConnections();
+            setRoomCode(code);
+            setOnlineRole("client");
+            setConnStatus("Verbinde mit " + code + "...");
 
-            var guestName = "Spieler " + Math.floor(10 + Math.random() * 89);
+            var joinPayload = {
+              type: "JOIN_REQUEST",
+              roomCode: code,
+              peerId: myPeerIdRef.current,
+              name: "Spieler"
+            };
+
             if (bcRef.current) {
-              try { bcRef.current.postMessage({ type: "join_request", code: cleanCode, clientId: clientId, name: guestName }); } catch (e) {}
+              try { bcRef.current.postMessage(joinPayload); } catch (e) {}
             }
 
             if (window.Peer) {
               try {
-                if (peerRef.current) { try { peerRef.current.destroy(); } catch (e) {} }
                 var peer = new Peer();
                 peerRef.current = peer;
                 peer.on("open", function () {
-                  var conn = peer.connect(PEER_PREFIX + cleanCode);
-                  guestHostConnRef.current = conn;
+                  var conn = peer.connect(toPeerId(code));
+                  clientConnRef.current = conn;
                   conn.on("open", function () {
-                    setPeerStatus("Verbunden mit Host (P2P)");
-                    conn.send({ type: "join_request", code: cleanCode, clientId: clientId, name: guestName });
+                    conn.send(joinPayload);
                   });
-                  conn.on("data", function (data) {
-                    if (!data || !data.type) return;
-                    if (data.type === "join_accepted" && data.clientId === clientId) {
-                      setMySeatIndex(data.seatIndex);
-                      mySeatRef.current = data.seatIndex;
-                      if (data.snapshot) applyRemoteSnapshot(data.snapshot);
-                    } else if (data.type === "state_sync") {
-                      applyRemoteSnapshot(data.snapshot);
+                  conn.on("data", function (msg) {
+                    if (!msg || !msg.type) return;
+                    if (msg.type === "JOIN_ACCEPTED" && msg.peerId === myPeerIdRef.current) {
+                      setLocalSeatIndex(msg.seatIndex);
+                      setConnStatus("Verbunden (Platz " + (msg.seatIndex + 1) + ")");
+                      if (msg.snapshot) applySnapshotOnClient(msg.snapshot);
+                    } else if (msg.type === "JOIN_REJECTED" && msg.peerId === myPeerIdRef.current) {
+                      setConnStatus(msg.reason || "Raum voll");
+                      setBanner(msg.reason || "Beitritt abgelehnt: Raum voll.");
+                    } else if (msg.type === "STATE_SNAPSHOT") {
+                      applySnapshotOnClient(msg.snapshot);
                     }
                   });
+                  conn.on("error", function () { setConnStatus("Fallback aktiv"); });
                 });
-                peer.on("error", function () { setPeerStatus("Broadcast-Verbindung aktiv"); });
-              } catch (e) {}
+              } catch (e) {
+                setConnStatus("Fallback aktiv");
+              }
             }
           }
 
-          function handleRemoteActionAtHost(seatIndex, action, payload) {
-            if (action === "update_profile") {
-              setPlayers(function (prev) {
-                return prev.map(function (pl, idx) {
-                  if (idx !== seatIndex) return pl;
-                  var nextColor = payload && payload.color ? payload.color : pl.color;
-                  var taken = prev.some(function (other, oIdx) { return oIdx !== idx && other.color && other.color.id === nextColor.id; });
-                  return Object.assign({}, pl, {
-                    name: payload && typeof payload.name === "string" ? payload.name : pl.name,
-                    color: taken ? pl.color : nextColor,
-                    ready: typeof payload.ready === "boolean" ? payload.ready : pl.ready
-                  });
-                });
-              });
-            } else if (action === "roll_dice") {
-              rollDice(Boolean(payload && payload.isGoldPasch), seatIndex);
-            } else if (action === "select_pawn") {
-              handleSelectPawn(payload.pIdx, payload.pawnId, seatIndex);
-            } else if (action === "end_turn") {
-              endTurn(seatIndex);
-            } else if (action === "wheel_award") {
-              handleWheelAwardExtra(payload.picked, seatIndex);
-            } else if (action === "bomb_pick") {
-              setBombTargetTile(payload.tileIdx);
-            } else if (action === "bomb_confirm") {
-              handleConfirmBomboklat();
-            } else if (action === "arsch_target") {
-              applyArschEffectToEnemy(payload.targetIdx);
-            } else if (action === "fluch_target") {
-              setPendingCurses(function (prev) { var copy = Object.assign({}, prev); copy[payload.targetIdx] = "fluch"; return copy; });
-              setFluchTargetSelection(false);
-              setBanner("Stille Falle aktiviert.");
-            } else if (action === "confirm_overlay") {
-              confirmCurrentOverlay();
-            } else if (action === "use_extra") {
-              useExtra(payload.extra, payload.invIndex, seatIndex);
+          function updateLobbyPlayerField(idx, patch) {
+            if (mode === "online") {
+              if (idx !== localSeatIndex) return; // Can ONLY edit own slot
+              if (onlineRole === "host") {
+                handleHostLobbyUpdate(myPeerIdRef.current, patch);
+              } else if (onlineRole === "client") {
+                var msg = { type: "LOBBY_UPDATE", roomCode: roomCode, peerId: myPeerIdRef.current, patch: patch };
+                if (clientConnRef.current && clientConnRef.current.open) {
+                  try { clientConnRef.current.send(msg); } catch (e) {}
+                }
+                if (bcRef.current) {
+                  try { bcRef.current.postMessage(msg); } catch (e) {}
+                }
+              }
+              return;
             }
+            updatePlayer(idx, function (pl) {
+              var next = Object.assign({}, pl);
+              if (typeof patch.name === "string") next.name = patch.name;
+              if (patch.colorId) {
+                var foundCol = PLAYER_COLORS.find(function (c) { return c.id === patch.colorId; });
+                if (foundCol) { next.color = foundCol; next.ready = false; }
+              }
+              if (typeof patch.ready === "boolean") next.ready = patch.ready;
+              return next;
+            });
           }
+
+          // Broadcast authoritative host snapshots whenever game state updates
+          useEffect(function () {
+            if (mode === "online" && onlineRole === "host") {
+              broadcastHostSnapshot();
+            }
+          }, [
+            phase, players, currentTurn, roundCounter, turnsTakenInRound,
+            diceState, rollsLeft, canRollAgain, hasMovedThisRoll, hasRolledThisTurn,
+            packages, dirtyFields, poopTiles, banner, overlayQueue,
+            bombTargetTile, bombStrike, airDrop, pendingCurses
+          ]);
+
+          function enqueueOverlay(item) {
+            setOverlayQueue(function (prev) { return prev.concat([item]); });
+          }
+
+          function confirmCurrentOverlay() {
+            setOverlayQueue(function (prev) {
+              if (prev.length === 0) return prev;
+              var head = prev[0];
+              var rest = prev.slice(1);
+              if (typeof head.onConfirm === "function") {
+                head.onConfirm();
+              }
+              return rest;
+            });
+          }
+
+          var activePlayer = players[currentTurn] || players[0];
+          var isMyTurn = mode === "local" || currentTurn === localSeatIndex;
+          var takenColors = useMemo(function () {
+            return new Set(players.map(function (p) { return p.color.id; }));
+          }, [players]);
+          var allReady = players.length >= 2 && players.every(function (p) { return p.ready; });
+          var canStartGame = mode === "local" ? allReady : (onlineRole === "host" && allReady);
 
           useEffect(function () {
             return function () {
               if (rollTimeoutRef.current) clearTimeout(rollTimeoutRef.current);
               if (bombOverlayTimeoutRef.current) clearTimeout(bombOverlayTimeoutRef.current);
-              if (onlineRoleRef.current === "host" && roomCodeRef.current) {
-                removeHostFromRegistry(roomCodeRef.current);
-                if (bcRef.current) {
-                  try { bcRef.current.postMessage({ type: "host_remove", code: roomCodeRef.current }); } catch (e) {}
-                }
-              }
-              if (peerRef.current) {
-                try { peerRef.current.destroy(); } catch (e) {}
-              }
             };
           }, []);
 
@@ -2337,17 +2405,6 @@
           }
 
           function updatePlayer(playerIdx, updater) {
-            if (mode === "online" && onlineRole === "guest") {
-              var currentPl = playersRef.current[playerIdx];
-              if (!currentPl) return;
-              var updatedPl = updater(currentPl);
-              sendActionToHost("update_profile", {
-                name: updatedPl.name,
-                color: updatedPl.color,
-                ready: updatedPl.ready
-              });
-              return;
-            }
             setPlayers(function (prev) {
               return prev.map(function (pl, idx) {
                 return idx === playerIdx ? updater(pl) : pl;
@@ -2356,10 +2413,14 @@
           }
 
           function handlePlayerCountChange(cnt) {
-            if (mode === "online" && onlineRole === "guest") return;
             var clamped = Math.max(2, Math.min(8, cnt));
             setPlayerCount(clamped);
-            setPlayers(createInitialPlayers(clamped));
+            setMaxPlayers(clamped);
+            if (mode === "online" && onlineRole === "host") {
+              setPlayers(function (prev) { return prev.slice(0, clamped); });
+            } else {
+              setPlayers(createInitialPlayers(clamped));
+            }
           }
 
           function computeTargetPosition(zone, pos, steps, currentProgress) {
@@ -2426,7 +2487,9 @@
             setPackages(function (prev) {
               return prev.filter(function (pkg) { return pkg.id !== hitPkg.id; });
             });
-            setWheelOpen(true);
+            if (mode === "local" || currentTurn === localSeatIndex) {
+              setWheelOpen(true);
+            }
             return true;
           }
 
@@ -2497,11 +2560,8 @@
             }
           }
 
-          var _zuhauseTargetSelection = useState(false); var zuhauseTargetSelection = _zuhauseTargetSelection[0]; var setZuhauseTargetSelection = _zuhauseTargetSelection[1];
-
           function startGame() {
-            if (!allReady) return;
-            if (mode === "online" && onlineRole === "guest") return;
+            if (!canStartGame) return;
             if (rollTimeoutRef.current) clearTimeout(rollTimeoutRef.current);
             rollLockRef.current = false;
             rollsUsedNoPawnRef.current = 0;
@@ -2554,7 +2614,7 @@
             setDuennschissPawnSelection(false);
             setPoopTiles({});
             setDiceState({ value: 0, rollId: 0, isPasch: false });
-            setBanner("Spieler 1 beginnt!");
+            setBanner(readyPlayers[0].name + " beginnt!");
             setPhase("playing");
           }
 
@@ -2621,8 +2681,7 @@
             runStep(0);
           }
 
-          function enqueueUweOverlays(actorIdx) {
-            var targetIdx = typeof actorIdx === "number" ? actorIdx : currentTurn;
+          function enqueueUweOverlays() {
             var nextRound = roundCounter + 1;
             enqueueOverlay({
               type: "uwe",
@@ -2642,7 +2701,7 @@
               title: "🍺 Ich bin der Uwe – Phase 3: Flasche hinhalten",
               confirmLabel: "Prost! Bestätigen (Ab nächster Runde 3× besoffen)",
               onConfirm: function () {
-                updatePlayer(targetIdx, function (p) {
+                updatePlayer(currentTurn, function (p) {
                   return Object.assign({}, p, { drunkTurns: 3, drunkStartRound: nextRound });
                 });
                 setBanner("🍺 Uwe vorgemerkt! Ab der nächsten Runde (Runde " + (nextRound + 1) + ") bist du 3 Runden besoffen.");
@@ -2718,10 +2777,6 @@
           }
 
           function handleConfirmBomboklat() {
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("bomb_confirm", {});
-              return;
-            }
             if (typeof bombTargetTile !== "number" || bombStrike) return;
             var centerTile = bombTargetTile;
             var strikeId = "bomb-" + Date.now();
@@ -2794,18 +2849,10 @@
             runStep(0);
           }
 
-          function rollDice(isGoldPasch, actorSeatOverride) {
-            var actorIdx = typeof actorSeatOverride === "number" ? actorSeatOverride : mySeatIndex;
-            if (mode === "online" && onlineRole === "guest") {
-              if (currentTurn !== mySeatIndex) {
-                setBanner("Nur der Spieler am Zug kann würfeln!");
-                return;
-              }
-              sendActionToHost("roll_dice", { isGoldPasch: Boolean(isGoldPasch) });
-              return;
-            }
-            if (mode === "online" && onlineRole === "host" && actorIdx !== currentTurn) {
-              setBanner("Nur der Spieler am Zug kann würfeln!");
+          function rollDice(isGoldPasch) {
+            if (mode === "online" && onlineRole === "client") {
+              if (!isMyTurn) return;
+              sendClientAction({ type: "ROLL_DICE", isGoldPasch: Boolean(isGoldPasch) });
               return;
             }
             if (phase !== "playing" || rollLockRef.current || isRolling || movingRef.current || bombSelectionActive || bombStrike || currentOverlay) return;
@@ -2960,12 +3007,16 @@
             });
           }
 
-          function handleSelectPawn(pIdx, pawnId, actorSeatOverride) {
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("select_pawn", { pIdx: pIdx, pawnId: pawnId });
+          function handleSelectPawn(pIdx, pawnId) {
+            if (mode === "online" && onlineRole === "client") {
+              if (!isMyTurn) return;
+              if (zuhauseTargetSelection) {
+                sendClientAction({ type: "ZUHAUSE_TARGET", targetPlayerIdx: pIdx, targetPawnId: pawnId });
+                return;
+              }
+              sendClientAction({ type: "SELECT_PAWN", pawnId: pawnId });
               return;
             }
-            var actorIdx = typeof actorSeatOverride === "number" ? actorSeatOverride : currentTurn;
             if (phase !== "playing" || movingRef.current || isRolling || bombSelectionActive || bombStrike || currentOverlay) return;
 
             if (zuhauseTargetSelection) {
@@ -2979,7 +3030,7 @@
               return;
             }
 
-            if (pIdx !== currentTurn || (mode === "online" && actorIdx !== currentTurn)) return;
+            if (pIdx !== currentTurn) return;
             var pawn = players[pIdx].pawns.find(function (pw) { return pw.id === pawnId; });
             if (!pawn) return;
 
@@ -3088,19 +3139,17 @@
             });
           }
 
-          function handleWheelAwardExtra(picked, actorSeatOverride) {
+          function handleWheelAwardExtra(picked) {
             if (!picked) return;
-            var ownerIdx = mode === "online" ? mySeatIndex : currentTurn;
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("wheel_award", { picked: picked });
+            if (mode === "online" && onlineRole === "client") {
+              if (!isMyTurn) return;
+              sendClientAction({ type: "WHEEL_AWARD", extra: picked });
               return;
             }
-            if (typeof actorSeatOverride === "number") ownerIdx = actorSeatOverride;
-
-            if (picked.id === "uwe") { setWheelOpen(false); enqueueUweOverlays(ownerIdx); return; }
+            if (picked.id === "uwe") { setWheelOpen(false); enqueueUweOverlays(); return; }
             if (picked.storable) {
               var storedItem = Object.assign({}, picked, { acquiredRound: roundCounter });
-              updatePlayer(ownerIdx, function (p) {
+              updatePlayer(currentTurn, function (p) {
                 return Object.assign({}, p, {
                   inventory: p.inventory.concat([storedItem]),
                   passes: Math.random() < 0.35 && p.passes < 2 ? p.passes + 1 : p.passes
@@ -3125,13 +3174,12 @@
             setAirDrop(null);
           }
 
-          function endTurn(actorSeatOverride) {
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("end_turn", {});
+          function endTurn() {
+            if (mode === "online" && onlineRole === "client") {
+              if (!isMyTurn) return;
+              sendClientAction({ type: "END_TURN" });
               return;
             }
-            var actorIdx = typeof actorSeatOverride === "number" ? actorSeatOverride : currentTurn;
-            if (mode === "online" && onlineRole === "host" && actorIdx !== currentTurn) return;
             if (rollLockRef.current || isRolling || movingRef.current || bombSelectionActive || bombStrike || currentOverlay) return;
             var onBoard = hasPawnOnBoard(activePlayer);
             if (!hasRolledThisTurn && (onBoard || rollsUsedNoPawnRef.current < 3)) {
@@ -3217,10 +3265,6 @@
           }
 
           function applyArschEffectToEnemy(targetIdx) {
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("arsch_target", { targetIdx: targetIdx });
-              return;
-            }
             var targetPlayer = players[targetIdx];
             if (!targetPlayer || targetIdx === currentTurn) return;
 
@@ -3315,15 +3359,12 @@
             });
           }
 
-          function useExtra(extra, invIndex, actorSeatOverride) {
-            var ownerIdx = mode === "online" ? mySeatIndex : currentTurn;
-            if (typeof actorSeatOverride === "number") ownerIdx = actorSeatOverride;
-
-            if (mode === "online" && onlineRole === "guest") {
-              sendActionToHost("use_extra", { extra: extra, invIndex: invIndex });
+          function useExtra(extra, invIndex) {
+            if (mode === "online" && onlineRole === "client") {
+              if (!isMyTurn) return;
+              sendClientAction({ type: "USE_EXTRA", extra: extra, invIndex: invIndex });
               return;
             }
-
             var idx = invIndex == null ? -1 : invIndex;
             if (extra.id === "pasch") {
               if (typeof extra.acquiredRound === "number" && extra.acquiredRound === roundCounter) {
@@ -3331,7 +3372,7 @@
                 return;
               }
               if (idx >= 0) {
-                updatePlayer(ownerIdx, function (p) {
+                updatePlayer(currentTurn, function (p) {
                   return Object.assign({}, p, { inventory: p.inventory.filter(function (_, i) { return i !== idx; }) });
                 });
               }
@@ -3345,7 +3386,7 @@
             }
 
             if (idx >= 0) {
-              updatePlayer(ownerIdx, function (p) {
+              updatePlayer(currentTurn, function (p) {
                 return Object.assign({}, p, { inventory: p.inventory.filter(function (_, i) { return i !== idx; }) });
               });
             }
@@ -3355,8 +3396,7 @@
                 type: "raus",
                 confirmLabel: "Bestätigen & Figur aus dem Bus wählen",
                 onConfirm: function () {
-                  var pl = players[ownerIdx] || activePlayer;
-                  var hasBusPawnFlag = pl.pawns.some(function (pw) { return pw.zone === "bus"; });
+                  var hasBusPawnFlag = activePlayer.pawns.some(function (pw) { return pw.zone === "bus"; });
                   if (!hasBusPawnFlag) { setRausPawnSelection(false); setBanner("🚌 Keine Figur mehr im Bus!"); return; }
                   setRausPawnSelection(true);
                   setBanner("🚌 Wähle jetzt eine Figur aus dem Bus, die aufs Spielfeld soll!");
@@ -3365,8 +3405,7 @@
               return;
             } else if (extra.id === "duennschiss") {
               setPendingExtra(null);
-              var pl = players[ownerIdx] || activePlayer;
-              var hasTrackPawn = pl.pawns.some(function (pw) { return pw.zone === "track"; });
+              var hasTrackPawn = activePlayer.pawns.some(function (pw) { return pw.zone === "track"; });
               if (!hasTrackPawn) {
                 setBanner("💩 Keine eigene Figur auf dem Spielfeld!");
                 return;
@@ -3386,8 +3425,8 @@
               return;
             } else if (extra.id === "zuhause") {
               setPendingExtra(null);
-              var hasEnemyOnTrack = players.some(function (pItem, pIdx) {
-                return pIdx !== ownerIdx && pItem.pawns.some(function (pw) { return pw.zone === "track"; });
+              var hasEnemyOnTrack = players.some(function (pl, pIdx) {
+                return pIdx !== currentTurn && pl.pawns.some(function (pw) { return pw.zone === "track"; });
               });
               if (!hasEnemyOnTrack) {
                 setBanner("👩 Keine gegnerische Figur auf dem Brett – Effekt verpufft.");
@@ -3402,7 +3441,7 @@
               setBanner("🩺 In dein Arsch! Wähle sofort einen gegnerischen Spieler.");
               return;
             } else if (extra.id === "uwe") {
-              enqueueUweOverlays(ownerIdx);
+              enqueueUweOverlays();
               return;
             }
             setPendingExtra(null);
@@ -3419,7 +3458,7 @@
                   "div",
                   { className: "flex items-center justify-between gap-2" },
                   h("h1", { className: "text-lg sm:text-xl font-black text-amber-400" }, "Mensch rast doch nicht aus!"),
-                  h("span", { className: "text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-300" }, roomCode)
+                  h("span", { className: "text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-300" }, mode === "online" ? roomCode : "LOKAL")
                 ),
                 h(
                   "div",
@@ -3431,7 +3470,7 @@
                       "button",
                       {
                         type: "button",
-                        onClick: function () { setMode("local"); setOnlineRole("none"); },
+                        onClick: function () { setMode("local"); setOnlineRole("none"); setPlayers(createInitialPlayers(playerCount)); },
                         className: "px-3 py-1.5 rounded-xl text-xs font-bold " + (mode === "local" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300")
                       },
                       "Lokal (1 Gerät)"
@@ -3440,138 +3479,164 @@
                       "button",
                       {
                         type: "button",
-                        onClick: function () { setMode("online"); },
+                        onClick: function () { setMode("online"); setHostedRooms(readHostedRoomsRegistry()); },
                         className: "px-3 py-1.5 rounded-xl text-xs font-bold " + (mode === "online" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300")
                       },
                       "Online-Lobby"
                     )
                   ),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      onClick: quickStartDemo,
-                      className: "px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow"
-                    },
-                    "Schnell öffnen ▶"
-                  )
+                  mode === "local"
+                    ? h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: quickStartDemo,
+                          className: "px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow"
+                        },
+                        "Schnell öffnen ▶"
+                      )
+                    : h("span", { className: "text-xs text-emerald-300 font-semibold" }, connStatus)
                 ),
+
                 mode === "online"
                   ? h(
                       "div",
-                      { className: "bg-slate-800/80 border border-amber-400/50 rounded-xl p-3 space-y-3" },
+                      { className: "bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-3 text-xs" },
                       h(
                         "div",
-                        { className: "flex items-center justify-between gap-2 text-xs" },
-                        h("span", { className: "font-bold text-amber-300" }, "Online-Status: " + peerStatus),
-                        h("span", { className: "text-slate-300" }, onlineRole === "host" ? "Du bist HOST (Seat #" + (mySeatIndex + 1) + ")" : onlineRole === "guest" ? "Gast (Seat #" + (mySeatIndex + 1) + ")" : "Nicht verbunden")
-                      ),
-                      h(
-                        "div",
-                        { className: "flex flex-wrap gap-2" },
-                        h("input", {
-                          type: "text",
-                          value: roomName,
-                          onChange: function (e) { setRoomName(e.target.value); },
-                          placeholder: "Raumname",
-                          className: "flex-1 min-w-[140px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                        }),
+                        { className: "flex flex-wrap items-center justify-between gap-2" },
+                        h("span", { className: "font-bold text-slate-200" }, "Host erstellen (Max. 2–8)"),
+                        h(
+                          "div",
+                          { className: "flex items-center gap-1" },
+                          [2, 3, 4, 5, 6, 7, 8].map(function (cnt) {
+                            return h(
+                              "button",
+                              {
+                                key: cnt,
+                                type: "button",
+                                onClick: function () { setMaxPlayers(cnt); },
+                                className: "w-6 h-6 rounded font-black " + (maxPlayers === cnt ? "bg-amber-500 text-slate-950" : "bg-slate-700 text-slate-200")
+                              },
+                              String(cnt)
+                            );
+                          })
+                        ),
                         h(
                           "button",
                           {
                             type: "button",
-                            onClick: createOnlineHost,
-                            className: "px-3.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-black text-xs"
+                            onClick: function () { createHostRoom(maxPlayers); },
+                            className: "px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black"
                           },
                           "Host erstellen"
                         )
                       ),
                       h(
                         "div",
-                        { className: "flex flex-wrap gap-2" },
+                        { className: "flex items-center gap-2" },
                         h("input", {
                           type: "text",
                           value: joinCodeInput,
                           onChange: function (e) { setJoinCodeInput(e.target.value.toUpperCase()); },
-                          placeholder: "Raum-Code eingeben",
-                          className: "flex-1 min-w-[140px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white uppercase"
+                          placeholder: "Raumcode (z.B. MRDNA-XXXX)",
+                          className: "flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
                         }),
                         h(
                           "button",
                           {
                             type: "button",
-                            onClick: function () { joinOnlineHost(joinCodeInput); },
-                            className: "px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs"
+                            onClick: function () { joinHostRoom(joinCodeInput); },
+                            className: "px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
                           },
-                          "Code beitreten"
+                          "Beitreten"
                         )
                       ),
                       h(
                         "div",
                         { className: "space-y-1.5" },
-                        h("div", { className: "text-xs font-bold text-slate-300" }, "Aktive Hosts (" + hostRooms.length + ")"),
-                        hostRooms.length === 0
-                          ? h("p", { className: "text-xs text-slate-400" }, "Noch kein Host aktiv. Erstelle einen Host!")
-                          : hostRooms.map(function (hr) {
+                        h(
+                          "div",
+                          { className: "flex items-center justify-between text-slate-400" },
+                          h("span", { className: "font-semibold" }, "Offene Hosts"),
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: function () {
+                                setHostedRooms(readHostedRoomsRegistry());
+                                if (bcRef.current) { try { bcRef.current.postMessage({ type: "ROOM_QUERY" }); } catch (e) {} }
+                              },
+                              className: "text-amber-300 hover:underline"
+                            },
+                            "Aktualisieren"
+                          )
+                        ),
+                        hostedRooms.length === 0
+                          ? h("p", { className: "text-slate-400 italic" }, "Noch kein Host sichtbar. Erstelle einen Host oder gib einen Code ein.")
+                          : hostedRooms.map(function (rm) {
+                              var isFull = (rm.playerCount || 0) >= (rm.maxPlayers || 8);
                               return h(
                                 "div",
-                                { key: hr.code, className: "flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" },
+                                { key: rm.roomCode, className: "flex items-center justify-between bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5" },
                                 h(
                                   "div",
-                                  { className: "min-w-0" },
-                                  h("div", { className: "font-bold text-white truncate" }, hr.name + " (" + hr.code + ")"),
-                                  h("div", { className: "text-slate-400" }, hr.playerCount + " Spieler · " + hr.readyCount + " Fertig")
+                                  null,
+                                  h("span", { className: "font-black text-amber-300 mr-2" }, rm.roomCode),
+                                  h("span", { className: "text-slate-200" }, rm.hostName + " · " + rm.playerCount + "/" + rm.maxPlayers)
                                 ),
                                 h(
                                   "button",
                                   {
                                     type: "button",
-                                    onClick: function () { joinOnlineHost(hr.code); },
-                                    className: "px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black shrink-0"
+                                    disabled: isFull,
+                                    onClick: function () { setJoinCodeInput(rm.roomCode); joinHostRoom(rm.roomCode); },
+                                    className: "px-2.5 py-1 rounded bg-emerald-600 disabled:bg-slate-700 disabled:text-slate-400 text-white font-bold"
                                   },
-                                  "Beitreten"
+                                  isFull ? "Voll" : "Beitreten"
                                 )
                               );
                             })
                       )
                     )
-                  : null,
-                h(
-                  "div",
-                  { className: "flex flex-wrap items-center justify-between gap-2 bg-slate-800/80 border border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm" },
-                  h("span", { className: "font-semibold text-slate-200" }, "Spieleranzahl (2–8)"),
-                  h(
-                    "div",
-                    { className: "flex flex-wrap items-center gap-1.5" },
-                    [2, 3, 4, 5, 6, 7, 8].map(function (cnt) {
-                      var active = playerCount === cnt;
-                      var disabled = mode === "online" && onlineRole === "guest";
-                      return h(
-                        "button",
-                        {
-                          key: cnt,
-                          type: "button",
-                          disabled: disabled,
-                          onClick: function () { handlePlayerCountChange(cnt); },
-                          className:
-                            "w-8 h-8 rounded-lg font-black text-xs transition disabled:opacity-40 " +
-                            (active
-                              ? "bg-amber-500 text-slate-950 ring-2 ring-amber-200"
-                              : "bg-slate-700 hover:bg-slate-600 text-slate-100")
-                        },
-                        String(cnt)
-                      );
-                    })
-                  )
-                ),
+                  : h(
+                      "div",
+                      { className: "flex flex-wrap items-center justify-between gap-2 bg-slate-800/80 border border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm" },
+                      h("span", { className: "font-semibold text-slate-200" }, "Spieleranzahl (2–8)"),
+                      h(
+                        "div",
+                        { className: "flex flex-wrap items-center gap-1.5" },
+                        [2, 3, 4, 5, 6, 7, 8].map(function (cnt) {
+                          var active = playerCount === cnt;
+                          return h(
+                            "button",
+                            {
+                              key: cnt,
+                              type: "button",
+                              onClick: function () { handlePlayerCountChange(cnt); },
+                              className:
+                                "w-8 h-8 rounded-lg font-black text-xs transition " +
+                                (active
+                                  ? "bg-amber-500 text-slate-950 ring-2 ring-amber-200"
+                                  : "bg-slate-700 hover:bg-slate-600 text-slate-100")
+                            },
+                            String(cnt)
+                          );
+                        })
+                      )
+                    ),
+
                 h(
                   "div",
                   { className: "space-y-2.5" },
                   players.map(function (p, idx) {
-                    var canEditSeat = mode !== "online" || onlineRole === "host" || idx === mySeatIndex;
+                    var isOwnSlot = mode === "local" || idx === localSeatIndex;
                     return h(
                       "div",
-                      { key: p.id, className: "bg-slate-800/70 border border-slate-700 rounded-xl p-2.5 space-y-2" },
+                      {
+                        key: p.id,
+                        className: "bg-slate-800/70 border rounded-xl p-2.5 space-y-2 " + (isOwnSlot ? "border-amber-400/70" : "border-slate-700")
+                      },
                       h(
                         "div",
                         { className: "flex items-center justify-between gap-2" },
@@ -3582,21 +3647,20 @@
                           h("input", {
                             type: "text",
                             value: p.name,
-                            disabled: !canEditSeat,
+                            disabled: !isOwnSlot,
                             onChange: function (ev) {
-                              var val = ev.target.value;
-                              updatePlayer(idx, function (pl) { return Object.assign({}, pl, { name: val }); });
+                              updateLobbyPlayerField(idx, { name: ev.target.value });
                             },
-                            className: "bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold text-white w-full min-w-0 disabled:opacity-60"
+                            className: "bg-slate-900 border border-slate-700 disabled:opacity-60 rounded-lg px-2 py-1 text-xs font-semibold text-white w-full min-w-0"
                           })
                         ),
                         h(
                           "button",
                           {
                             type: "button",
-                            disabled: !canEditSeat,
-                            onClick: function () { updatePlayer(idx, function (pl) { return Object.assign({}, pl, { ready: !pl.ready }); }); },
-                            className: "px-3 py-1 rounded-lg text-xs font-bold shrink-0 disabled:opacity-45 " + (p.ready ? "bg-emerald-500 text-slate-950" : "bg-slate-700 text-slate-200")
+                            disabled: !isOwnSlot,
+                            onClick: function () { updateLobbyPlayerField(idx, { ready: !p.ready }); },
+                            className: "px-3 py-1 rounded-lg text-xs font-bold shrink-0 disabled:opacity-45 disabled:cursor-not-allowed " + (p.ready ? "bg-emerald-500 text-slate-950" : "bg-slate-700 text-slate-200")
                           },
                           p.ready ? "Fertig ✓" : "Fertig"
                         )
@@ -3605,12 +3669,12 @@
                         "div",
                         { className: "flex flex-wrap gap-1.5" },
                         PLAYER_COLORS.map(function (col) {
-                          var disabled = !canEditSeat || (takenColors.has(col.id) && p.color.id !== col.id);
+                          var disabled = !isOwnSlot || (takenColors.has(col.id) && p.color.id !== col.id);
                           return h(
                             "button",
                             {
                               key: col.id, type: "button", disabled: disabled,
-                              onClick: function () { updatePlayer(idx, function (pl) { return Object.assign({}, pl, { color: col, ready: false }); }); },
+                              onClick: function () { updateLobbyPlayerField(idx, { colorId: col.id }); },
                               className: "px-2 py-0.5 rounded-md text-xs font-medium " + (p.color.id === col.id ? "ring-2 ring-white " : "") + (disabled ? "opacity-25 cursor-not-allowed" : ""),
                               style: { backgroundColor: col.hex, color: "#0f172a" }
                             },
@@ -3624,23 +3688,24 @@
                 h(
                   "button",
                   {
-                    type: "button",
-                    disabled: !allReady || (mode === "online" && onlineRole === "guest"),
-                    onClick: startGame,
+                    type: "button", disabled: !canStartGame, onClick: startGame,
                     className: "w-full py-2.5 rounded-xl bg-amber-500 disabled:opacity-40 text-slate-950 font-black text-sm"
                   },
-                  mode === "online" && onlineRole === "guest" ? "Warte auf Host-Start..." : "Spiel starten"
+                  mode === "online" && onlineRole !== "host"
+                    ? "Warte auf Host zum Starten..."
+                    : "Spiel starten"
                 )
               )
             );
           }
 
           var showPawnSelector =
-            duennschissPawnSelection ||
-            rausPawnSelection ||
-            paschPawnSelection ||
-            pendingPaschSelect ||
-            (hasRolledThisTurn && diceState.value > 0 && !hasMovedThisRoll && !isRolling && hasLegalMove(activePlayer, diceState.value, players));
+            isMyTurn &&
+            (duennschissPawnSelection ||
+              rausPawnSelection ||
+              paschPawnSelection ||
+              pendingPaschSelect ||
+              (hasRolledThisTurn && diceState.value > 0 && !hasMovedThisRoll && !isRolling && hasLegalMove(activePlayer, diceState.value, players)));
 
           var drunkActiveNow = isPlayerDrunkNow(activePlayer);
           var drunkPendingNextRound = !drunkActiveNow && (activePlayer.drunkTurns || 0) > 0;
@@ -3653,8 +3718,6 @@
             !onBoardNow && (rollsUsedNoPawnRef.current < 3 || rollsLeft > 0);
           var endTurnBlocked = !isMyTurn || mustRollBeforeEndTurn || rolledSixMustAct || mustMoveBeforeEndTurn || mustUseBusRollsBeforeEndTurn;
 
-          var privateInventory = isOnline ? (myPlayer ? myPlayer.inventory : []) : activePlayer.inventory;
-
           return h(
             GameErrorBoundary,
             null,
@@ -3666,13 +3729,13 @@
                 airDrop: airDrop, onDropComplete: handlePackageLanded, pawnVisualOverride: pawnVisualOverride,
                 onSelectPawn: handleSelectPawn, force2D: force2D,
                 highlightEnemyTrackFor: zuhauseTargetSelection ? currentTurn : null,
-                bombSelectionActive: bombSelectionActive,
+                bombSelectionActive: bombSelectionActive && isMyTurn,
                 bombTargetTile: bombTargetTile,
                 bombStrike: bombStrike,
                 onPickBombTile: function (tileIdx) {
-                  if (!bombSelectionActive || bombStrike) return;
-                  if (mode === "online" && onlineRole === "guest") {
-                    sendActionToHost("bomb_pick", { tileIdx: tileIdx });
+                  if (!isMyTurn || !bombSelectionActive || bombStrike) return;
+                  if (mode === "online" && onlineRole === "client") {
+                    sendClientAction({ type: "PICK_BOMB_TILE", tileIdx: tileIdx });
                     return;
                   }
                   setBombTargetTile(tileIdx);
@@ -3693,7 +3756,9 @@
                   h("span", { className: "font-bold" }, activePlayer.name),
                   h("span", { className: "text-slate-400" }, "Runde " + (roundCounter + 1)),
                   h("span", { className: "text-amber-300 font-semibold" }, "🎫 " + activePlayer.passes + "/2"),
-                  isOnline ? h("span", { className: "text-indigo-300 font-bold text-xs" }, "Du: Seat #" + (mySeatIndex + 1)) : null,
+                  mode === "online"
+                    ? h("span", { className: "text-xs text-emerald-300 font-bold" }, isMyTurn ? "Dein Zug" : "Wartet...")
+                    : null,
                   drunkActiveNow
                     ? h(
                         "span",
@@ -3718,11 +3783,11 @@
                       type: "button",
                       disabled: endTurnBlocked,
                       "aria-disabled": endTurnBlocked ? "true" : "false",
-                      onClick: function () { endTurn(); },
+                      onClick: endTurn,
                       className: "px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white font-bold text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                     },
                     !isMyTurn
-                      ? "Warte auf " + activePlayer.name
+                      ? "Wartet auf " + activePlayer.name
                       : mustRollBeforeEndTurn
                       ? "Erst würfeln!"
                       : rolledSixMustAct
@@ -3735,7 +3800,7 @@
                   )
                 ),
 
-                showPawnSelector && isMyTurn
+                showPawnSelector
                   ? h(
                       "div",
                       { className: "flex items-center gap-1.5 bg-slate-900/95 border border-amber-400/80 px-2.5 py-1.5 rounded-xl" },
@@ -3782,13 +3847,15 @@
                   "button",
                   {
                     type: "button",
+                    disabled: !isMyTurn,
                     onClick: function (ev) {
+                      if (!isMyTurn) return;
                       if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
                       setInventoryOpen(true);
                     },
-                    className: "relative z-30 pointer-events-auto px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm cursor-pointer shadow-lg"
+                    className: "relative z-30 pointer-events-auto px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-bold text-sm cursor-pointer shadow-lg"
                   },
-                  "👜 Tasche (" + privateInventory.length + ")"
+                  "👜 Tasche (" + activePlayer.inventory.length + ")"
                 )
               ),
 
@@ -3812,7 +3879,13 @@
                         {
                           type: "button",
                           disabled: typeof bombTargetTile !== "number",
-                          onClick: handleConfirmBomboklat,
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") {
+                              sendClientAction({ type: "CONFIRM_BOMB" });
+                              return;
+                            }
+                            handleConfirmBomboklat();
+                          },
                           className: "px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-black text-xs sm:text-sm"
                         },
                         "Einschlag bestätigen"
@@ -3885,13 +3958,13 @@
 
               // Private SVG Glücksrad
               h(WheelModal, {
-                isOpen: wheelOpen,
+                isOpen: wheelOpen && isMyTurn,
                 onAwardExtra: handleWheelAwardExtra,
                 onClose: function () { setWheelOpen(false); }
               }),
 
               // Target selection modal for "In dein Arsch"
-              arschTargetSelection
+              arschTargetSelection && isMyTurn
                 ? h(
                     "div",
                     { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
@@ -3915,7 +3988,13 @@
                             {
                               key: pl.id,
                               type: "button",
-                              onClick: function () { applyArschEffectToEnemy(pIdx); },
+                              onClick: function () {
+                                if (mode === "online" && onlineRole === "client") {
+                                  sendClientAction({ type: "ARSH_TARGET", targetIdx: pIdx });
+                                  return;
+                                }
+                                applyArschEffectToEnemy(pIdx);
+                              },
                               className: "w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sm font-bold flex items-center justify-between"
                             },
                             h(
@@ -3946,24 +4025,82 @@
                 : null,
 
               // FIFO Confirmable Overlay Renderer
-              currentOverlay
+              currentOverlay && currentOverlay.type === "arsch"
                 ? h(
                     "div",
                     { className: "fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 z-40" },
                     h(
                       "div",
-                      { className: "bg-slate-900 border-2 border-amber-400 rounded-3xl p-4 sm:p-5 max-w-lg w-full text-center space-y-4 shadow-2xl" },
-                      h("h3", { className: "text-lg font-black text-amber-300" }, currentOverlay.title || "Hinweis"),
-                      currentOverlay.message ? h("p", { className: "text-sm text-slate-200" }, currentOverlay.message) : null,
+                      {
+                        className: "bg-slate-900 rounded-3xl p-4 sm:p-5 max-w-2xl w-full text-center space-y-3 shadow-2xl border-4",
+                        style: { borderColor: currentOverlay.data.colorHex || "#f59e0b" }
+                      },
+                      h(
+                        "div",
+                        { className: "flex items-center justify-between gap-2 text-xs sm:text-sm font-black" },
+                        h(
+                          "span",
+                          { className: "text-amber-300" },
+                          "🩺 In dein Arsch – " + currentOverlay.data.playerName + " (" + currentOverlay.data.colorName + ")"
+                        ),
+                        h(
+                          "span",
+                          { className: "px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-600" },
+                          currentOverlay.data.mode === "bus" ? "1 Figur aus dem Bus" : "Alle Figuren +3"
+                        )
+                      ),
+                      h(
+                        "svg",
+                        {
+                          viewBox: "0 0 640 420",
+                          className: "w-full h-auto mx-auto rounded-2xl border-4 border-slate-950 shadow-inner",
+                          style: { backgroundColor: "#dceefa" }
+                        },
+                        h("rect", { x: 0, y: 312, width: 640, height: 108, fill: "#cfd5dc" }),
+                        h("rect", { x: 0, y: 356, width: 640, height: 64, fill: "#c2c9d1" }),
+                        h("line", { x1: 0, y1: 312, x2: 640, y2: 312, stroke: "#5b6470", strokeWidth: 4 }),
+                        h(
+                          "g",
+                          { className: "arsch-guy-anim" },
+                          h("rect", { x: 88, y: 236, width: 30, height: 76, rx: 15, fill: "#1d4ed8", stroke: "#0f172a", strokeWidth: 5 }),
+                          h("rect", { x: 124, y: 236, width: 30, height: 76, rx: 15, fill: "#2563eb", stroke: "#0f172a", strokeWidth: 5 }),
+                          h("path", { d: "M34,218 C34,174 166,174 166,222 L166,252 L124,252 L124,226 L74,226 L74,244 L34,244 Z", fill: "#2563eb", stroke: "#0f172a", strokeWidth: 5, strokeLinejoin: "round" }),
+                          h("circle", { cx: 24, cy: 214, r: 44, fill: "#f6cfa8", stroke: "#0f172a", strokeWidth: 5 }),
+                          h("circle", { cx: 26, cy: 202, r: 9, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 3.5 }),
+                          h("circle", { cx: 24, cy: 202, r: 3.5, fill: "#0f172a" }),
+                          h("ellipse", { cx: 12, cy: 229, rx: 9, ry: 12, fill: "#991b1b", stroke: "#0f172a", strokeWidth: 3.5 })
+                        ),
+                        h(
+                          "g",
+                          { className: "arsch-capsule-anim" },
+                          h("path", { d: "M282,188 L354,188 L354,242 L282,242 C256,242 246,228 246,215 C246,202 256,188 282,188 Z", fill: "#4fd1c5", stroke: "#0f172a", strokeWidth: 5, strokeLinejoin: "round" }),
+                          h("rect", { x: 318, y: 190, width: 38, height: 50, fill: "#f8fafc", stroke: "#0f172a", strokeWidth: 4.5 })
+                        ),
+                        h(
+                          "g",
+                          null,
+                          h("rect", { x: 468, y: 296, width: 24, height: 34, rx: 12, fill: "#f4bd8a", stroke: "#0f172a", strokeWidth: 4.5 }),
+                          h("rect", { x: 496, y: 296, width: 24, height: 34, rx: 12, fill: "#e7a972", stroke: "#0f172a", strokeWidth: 4.5 }),
+                          h("path", { d: "M446,184 L542,184 L556,300 L432,300 Z", fill: "#ffffff", stroke: "#0f172a", strokeWidth: 5, strokeLinejoin: "round" }),
+                          h("circle", { cx: 494, cy: 136, r: 44, fill: "#f6cfa8", stroke: "#0f172a", strokeWidth: 5 }),
+                          h("polygon", { points: "462,96 526,96 534,124 454,124", fill: "#ffffff", stroke: "#0f172a", strokeWidth: 4.5, strokeLinejoin: "round" }),
+                          h("rect", { x: 406, y: 202, width: 92, height: 26, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 4.5 }),
+                          h("circle", { cx: 398, cy: 215, r: 22, fill: "#38bdf8", stroke: "#0f172a", strokeWidth: 4.5 })
+                        )
+                      ),
+                      h(
+                        "p",
+                        { className: "text-xs sm:text-sm text-slate-200 font-semibold" },
+                        currentOverlay.data.mode === "bus"
+                          ? "Keine Figur im Spiel → Figur #" + ((currentOverlay.data.releasedBusPawnId || 0) + 1) + " startet sofort aus dem Bus!"
+                          : "Alle aktiven Figuren von " + currentOverlay.data.playerName + " wurden um 3 Felder nach vorne katapultiert!"
+                      ),
                       h(
                         "button",
                         {
                           type: "button",
                           onClick: function () {
-                            if (mode === "online" && onlineRole === "guest") {
-                              sendActionToHost("confirm_overlay", {});
-                              return;
-                            }
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
                             confirmCurrentOverlay();
                           },
                           className: "w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm"
@@ -3972,73 +4109,472 @@
                       )
                     )
                   )
-                : null,
-
-              // Post-spin choice for "Du Hurensohn!"
-              fluchPostSpinChoice && !wheelOpen
+                : currentOverlay && currentOverlay.type === "duennschiss"
                 ? h(
                     "div",
-                    { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
+                    { className: "fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 z-40" },
                     h(
                       "div",
-                      { className: "bg-slate-900 border-2 border-rose-500 rounded-2xl p-5 max-w-sm w-full text-center space-y-3 shadow-2xl" },
-                      h("h3", { className: "text-lg font-black text-rose-400" }, "🖕 Du Hurensohn!"),
-                      h("p", { className: "text-xs text-slate-300" }, "Das Extra liegt jetzt in deinem Lager. Möchtest du es sofort aktivieren oder im Lager behalten?"),
+                      { className: "bg-slate-900 border-4 border-amber-600 rounded-3xl p-4 sm:p-5 max-w-lg w-full text-center space-y-3 shadow-2xl" },
                       h(
-                        "button",
+                        "svg",
                         {
-                          type: "button",
-                          onClick: function () {
-                            var ownerIdx = mode === "online" ? mySeatIndex : currentTurn;
-                            setFluchPostSpinChoice(false);
-                            updatePlayer(ownerIdx, function (p) {
-                              var lastIdx = p.inventory.map(function (it) { return it.id; }).lastIndexOf("fluch");
-                              if (lastIdx < 0) return p;
-                              return Object.assign({}, p, { inventory: p.inventory.filter(function (_, i) { return i !== lastIdx; }) });
-                            });
-                            setFluchTargetSelection(true);
-                          },
-                          className: "w-full py-2.5 rounded-xl bg-rose-500 text-white font-black text-sm"
+                          viewBox: "0 0 520 300",
+                          className: "w-full h-auto mx-auto rounded-2xl border-4 border-slate-950 shadow-inner",
+                          style: { backgroundColor: currentOverlay.mode === "slip" ? "#fef3c7" : "#dceefa" }
                         },
-                        "Sofort aktivieren"
+                        h("rect", { x: 0, y: 238, width: 520, height: 62, fill: "#cbd5e1" }),
+                        h("line", { x1: 0, y1: 238, x2: 520, y2: 238, stroke: "#475569", strokeWidth: 4 }),
+                        currentOverlay.mode === "run"
+                          ? h(
+                              "g",
+                              null,
+                              h("rect", { x: 110, y: 18, width: 300, height: 54, rx: 20, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("polygon", { points: "242,72 276,72 252,96", fill: "#ffffff", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("line", { x1: 243, y1: 72, x2: 275, y2: 72, stroke: "#ffffff", strokeWidth: 6 }),
+                              h("text", { x: 260, y: 52, textAnchor: "middle", fill: "#0f172a", fontSize: 22, fontWeight: 900 }, "schnell nach Hause!"),
+                              h("line", { x1: 60, y1: 150, x2: 145, y2: 150, stroke: "#0f172a", strokeWidth: 4, strokeLinecap: "round" }),
+                              h("line", { x1: 40, y1: 175, x2: 130, y2: 175, stroke: "#0f172a", strokeWidth: 4, strokeLinecap: "round" }),
+                              h(
+                                "g",
+                                { className: "poop-run-anim" },
+                                h("line", { x1: 235, y1: 196, x2: 192, y2: 234, stroke: "#1d4ed8", strokeWidth: 16, strokeLinecap: "round" }),
+                                h("line", { x1: 265, y1: 196, x2: 312, y2: 232, stroke: "#2563eb", strokeWidth: 16, strokeLinecap: "round" }),
+                                h("rect", { x: 224, y: 132, width: 58, height: 70, rx: 14, fill: "#2563eb", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("circle", { cx: 262, cy: 108, r: 28, fill: "#f6cfa8", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("circle", { cx: 273, cy: 102, r: 4, fill: "#0f172a" }),
+                                h("ellipse", { cx: 274, cy: 118, rx: 7, ry: 5, fill: "#991b1b" })
+                              )
+                            )
+                          : currentOverlay.mode === "oops"
+                          ? h(
+                              "g",
+                              null,
+                              h("rect", { x: 104, y: 18, width: 312, height: 54, rx: 20, fill: "#fef9c3", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("polygon", { points: "242,72 276,72 260,96", fill: "#fef9c3", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("line", { x1: 243, y1: 72, x2: 275, y2: 72, stroke: "#fef9c3", strokeWidth: 6 }),
+                              h("text", { x: 260, y: 52, textAnchor: "middle", fill: "#0f172a", fontSize: 22, fontWeight: 900 }, "shit… eingekackt…"),
+                              h("ellipse", { cx: 196, cy: 234, rx: 26, ry: 11, fill: "#78350f", stroke: "#451a03", strokeWidth: 3 }),
+                              h("ellipse", { cx: 196, cy: 224, rx: 18, ry: 9, fill: "#92400e", stroke: "#451a03", strokeWidth: 3 }),
+                              h("circle", { cx: 196, cy: 215, r: 7, fill: "#78350f", stroke: "#451a03", strokeWidth: 3 }),
+                              h("rect", { x: 244, y: 196, width: 18, height: 42, rx: 8, fill: "#1d4ed8", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("rect", { x: 266, y: 196, width: 18, height: 42, rx: 8, fill: "#2563eb", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("rect", { x: 234, y: 134, width: 60, height: 68, rx: 14, fill: "#2563eb", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("circle", { cx: 264, cy: 108, r: 28, fill: "#f6cfa8", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("circle", { cx: 254, cy: 104, r: 4, fill: "#0f172a" }),
+                              h("circle", { cx: 274, cy: 104, r: 4, fill: "#0f172a" }),
+                              h("path", { d: "M252,121 Q264,113 276,121", fill: "none", stroke: "#0f172a", strokeWidth: 3.5, strokeLinecap: "round" })
+                            )
+                          : h(
+                              "g",
+                              null,
+                              h("text", { x: 260, y: 48, textAnchor: "middle", fill: "#92400e", fontSize: 28, fontWeight: 900 }, "WHOA! AUSGERUTSCHT!"),
+                              h("ellipse", { cx: 270, cy: 238, rx: 46, ry: 12, fill: "#78350f", stroke: "#451a03", strokeWidth: 3 }),
+                              h(
+                                "g",
+                                { className: "poop-slip-anim" },
+                                h("line", { x1: 245, y1: 192, x2: 298, y2: 214, stroke: "#1d4ed8", strokeWidth: 16, strokeLinecap: "round" }),
+                                h("line", { x1: 268, y1: 192, x2: 318, y2: 186, stroke: "#2563eb", strokeWidth: 16, strokeLinecap: "round" }),
+                                h("rect", { x: 222, y: 128, width: 58, height: 68, rx: 14, fill: "#dc2626", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("circle", { cx: 252, cy: 102, r: 28, fill: "#f6cfa8", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("circle", { cx: 244, cy: 96, r: 5, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2 }),
+                                h("circle", { cx: 244, cy: 96, r: 2, fill: "#0f172a" }),
+                                h("ellipse", { cx: 252, cy: 114, rx: 8, ry: 9, fill: "#991b1b" })
+                              )
+                            )
                       ),
                       h(
                         "button",
                         {
                           type: "button",
-                          onClick: function () { setFluchPostSpinChoice(false); setBanner("🖕 Du Hurensohn! bleibt im Lager."); },
-                          className: "w-full py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-200 font-bold text-sm"
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm"
                         },
-                        "Im Lager behalten"
+                        currentOverlay.confirmLabel || "Bestätigen"
+                      )
+                    )
+                  )
+                : currentOverlay && currentOverlay.type === "zuhause"
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-40" },
+                    h(
+                      "div",
+                      {
+                        className: "mom-card bg-slate-900 rounded-3xl p-4 sm:p-6 max-w-xl w-full text-center space-y-4 shadow-2xl border-4",
+                        style: { borderColor: currentOverlay.data.colorHex }
+                      },
+                      h(
+                        "div",
+                        {
+                          className: "inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs sm:text-sm font-black border-2",
+                          style: {
+                            backgroundColor: currentOverlay.data.colorHex + "2b",
+                            borderColor: currentOverlay.data.colorHex,
+                            color: "#f8fafc"
+                          }
+                        },
+                        h("span", {
+                          className: "w-4 h-4 rounded-full border-2 border-white/80",
+                          style: { backgroundColor: currentOverlay.data.colorHex }
+                        }),
+                        "Betroffen: " +
+                          currentOverlay.data.playerName +
+                          " (" +
+                          currentOverlay.data.colorName +
+                          ", Figur #" +
+                          (currentOverlay.data.pawnId + 1) +
+                          ")"
+                      ),
+                      h(
+                        "svg",
+                        {
+                          viewBox: "0 0 520 350",
+                          className: "w-full h-auto mx-auto rounded-2xl bg-gradient-to-b from-amber-950/40 via-slate-900 to-slate-950 border-2 shadow-inner",
+                          style: { borderColor: currentOverlay.data.colorHex }
+                        },
+                        h("defs", null,
+                          h("radialGradient", { id: "momSkin", cx: "45%", cy: "38%", r: "60%" }, h("stop", { offset: "0%", stopColor: "#f8d5b8" }), h("stop", { offset: "68%", stopColor: "#eab892" }), h("stop", { offset: "100%", stopColor: "#cf936c" })),
+                          h("radialGradient", { id: "momHandSkin", cx: "46%", cy: "32%", r: "68%" }, h("stop", { offset: "0%", stopColor: "#fae0c8" }), h("stop", { offset: "58%", stopColor: "#e6b189" }), h("stop", { offset: "100%", stopColor: "#bd7f58" })),
+                          h("linearGradient", { id: "momHair", x1: "0%", y1: "0%", x2: "0%", y2: "100%" }, h("stop", { offset: "0%", stopColor: "#4a2511" }), h("stop", { offset: "55%", stopColor: "#6f3a1f" }), h("stop", { offset: "100%", stopColor: "#2e1508" })),
+                          h("linearGradient", { id: "momCardigan", x1: "0%", y1: "0%", x2: "0%", y2: "100%" }, h("stop", { offset: "0%", stopColor: "#9d174d" }), h("stop", { offset: "100%", stopColor: "#500724" }))
+                        ),
+                        h("g", { className: "mom-bubble" },
+                          h("rect", { x: 48, y: 12, width: 424, height: 56, rx: 22, fill: "#fefce8", stroke: "#0f172a", strokeWidth: 4 }),
+                          h("polygon", { points: "242,68 278,68 260,94", fill: "#fefce8", stroke: "#0f172a", strokeWidth: 4 }),
+                          h("line", { x1: 243, y1: 68, x2: 277, y2: 68, stroke: "#fefce8", strokeWidth: 6 }),
+                          h("text", { x: 260, y: 47, textAnchor: "middle", fill: "#0f172a", fontSize: 22, fontWeight: 900 }, "Ab jetzt… Bleibst du Zuchause!")
+                        ),
+                        h("g", { className: "mom-body" },
+                          h("path", { d: "M186,158 C178,108 214,84 260,84 C306,84 342,108 334,158 C338,196 322,226 300,236 L220,236 C198,226 182,196 186,158 Z", fill: "url(#momHair)", stroke: "#1c1917", strokeWidth: 3.5 }),
+                          h("path", { d: "M116,344 C132,248 184,218 260,218 C336,218 388,248 404,344 Z", fill: "url(#momCardigan)", stroke: "#0f172a", strokeWidth: 4 }),
+                          h("path", { d: "M222,222 L260,308 L298,222 Z", fill: "#f8fafc", stroke: "#cbd5e1", strokeWidth: 2 }),
+                          h("rect", { x: 240, y: 192, width: 40, height: 34, rx: 10, fill: "#d9a078", stroke: "#7c4a2d", strokeWidth: 2 }),
+                          h("ellipse", { cx: 260, cy: 156, rx: 46, ry: 52, fill: "url(#momSkin)", stroke: "#7c4a2d", strokeWidth: 2.8 }),
+                          h("path", { d: "M212,148 C214,104 238,94 260,94 C284,94 306,104 308,148 C294,122 278,118 260,120 C240,118 224,124 212,148 Z", fill: "url(#momHair)", stroke: "#1c1917", strokeWidth: 2.8 }),
+                          h("path", { d: "M218,128 Q242,108 268,114", fill: "none", stroke: "#9a5b36", strokeWidth: 2.5, opacity: 0.6 }),
+                          h("path", { d: "M256,133 L254,144", fill: "none", stroke: "#7c4a2d", strokeWidth: 2, strokeLinecap: "round" }),
+                          h("path", { d: "M264,133 L266,144", fill: "none", stroke: "#7c4a2d", strokeWidth: 2, strokeLinecap: "round" }),
+                          h("path", { d: "M225,131 L254,143", fill: "none", stroke: "#2e1508", strokeWidth: 5, strokeLinecap: "round" }),
+                          h("path", { d: "M295,131 L266,143", fill: "none", stroke: "#2e1508", strokeWidth: 5, strokeLinecap: "round" }),
+                          h("path", { d: "M232,149 Q242,145 252,150 Q242,157 232,149 Z", fill: "#ffffff", stroke: "#1c1917", strokeWidth: 2.2 }),
+                          h("circle", { cx: 243, cy: 150, r: 3.8, fill: "#1e3a8a" }),
+                          h("circle", { cx: 243, cy: 150, r: 2, fill: "#0f172a" }),
+                          h("circle", { cx: 244.3, cy: 148.6, r: 1.1, fill: "#ffffff" }),
+                          h("path", { d: "M288,149 Q278,145 268,150 Q278,157 288,149 Z", fill: "#ffffff", stroke: "#1c1917", strokeWidth: 2.2 }),
+                          h("circle", { cx: 277, cy: 150, r: 3.8, fill: "#1e3a8a" }),
+                          h("circle", { cx: 277, cy: 150, r: 2, fill: "#0f172a" }),
+                          h("circle", { cx: 278.3, cy: 148.6, r: 1.1, fill: "#ffffff" }),
+                          h("path", { d: "M260,152 Q257,168 254,171 Q260,175 266,171 Q263,168 260,152", fill: "none", stroke: "#9c6240", strokeWidth: 2.2, strokeLinecap: "round" }),
+                          h("path", { d: "M240,190 Q260,174 280,190", fill: "none", stroke: "#881337", strokeWidth: 4.5, strokeLinecap: "round" }),
+                          h("path", { d: "M246,191 Q260,181 274,191", fill: "none", stroke: "#be123c", strokeWidth: 2.2, strokeLinecap: "round" })
+                        ),
+                        h("g", { className: "mom-hand-thrust", transform: "translate(98, 22)" },
+                          h("path", { d: "M228,332 L242,272 L292,272 L308,332 Z", fill: "url(#momCardigan)", stroke: "#0f172a", strokeWidth: 3.5 }),
+                          h("rect", { x: 236, y: 242, width: 64, height: 36, rx: 14, fill: "url(#momHandSkin)", stroke: "#7c4a2d", strokeWidth: 2.8 }),
+                          h("rect", { x: 262, y: 236, width: 17, height: 30, rx: 8, fill: "url(#momHandSkin)", stroke: "#7c4a2d", strokeWidth: 2.4 }),
+                          h("rect", { x: 277, y: 240, width: 15, height: 26, rx: 7, fill: "url(#momHandSkin)", stroke: "#7c4a2d", strokeWidth: 2.4 }),
+                          h("rect", { x: 290, y: 246, width: 13, height: 20, rx: 6, fill: "url(#momHandSkin)", stroke: "#7c4a2d", strokeWidth: 2.4 }),
+                          h("rect", { x: 235, y: 174, width: 28, height: 84, rx: 14, fill: "url(#momHandSkin)", stroke: "#5c331c", strokeWidth: 3.2 }),
+                          h("path", { d: "M241,210 Q249,207 257,210", fill: "none", stroke: "#9c6240", strokeWidth: 2, strokeLinecap: "round" }),
+                          h("path", { d: "M242,226 Q249,223 256,226", fill: "none", stroke: "#9c6240", strokeWidth: 1.8, strokeLinecap: "round" }),
+                          h("rect", { x: 240, y: 179, width: 18, height: 18, rx: 8, fill: "#ffe4e6", stroke: "#be123c", strokeWidth: 2 }),
+                          h("path", { d: "M243,184 Q249,181 255,184", fill: "none", stroke: "#ffffff", strokeWidth: 2, strokeLinecap: "round", opacity: 0.9 }),
+                          h("path", { d: "M228,264 C222,250 232,240 248,244 L274,250 C282,252 280,264 270,264 L236,266 Z", fill: "url(#momHandSkin)", stroke: "#5c331c", strokeWidth: 2.6 })
+                        ),
+                        h("rect", { x: 128, y: 300, width: 264, height: 40, rx: 14, fill: "#0f172a", stroke: currentOverlay.data.colorHex, strokeWidth: 4 }),
+                        h("text", { x: 260, y: 326, textAnchor: "middle", fill: currentOverlay.data.colorHex, fontSize: 16, fontWeight: 900 }, "FARBE: " + currentOverlay.data.colorName.toUpperCase())
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 transition text-slate-950 font-black text-sm"
+                        },
+                        currentOverlay.confirmLabel || "Bestätigen"
+                      )
+                    )
+                  )
+                : currentOverlay && currentOverlay.type === "raus"
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
+                    h(
+                      "div",
+                      { className: "bg-slate-900 border-2 border-amber-400 rounded-2xl p-5 max-w-sm w-full text-center space-y-4 shadow-2xl" },
+                      h(
+                        "svg",
+                        { viewBox: "0 0 320 190", className: "w-full h-auto mx-auto rounded-xl bg-sky-950/60 border border-slate-700" },
+                        h("rect", { x: 74, y: 12, width: 172, height: 42, rx: 14, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("polygon", { points: "152,54 168,54 158,69", fill: "#ffffff", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("line", { x1: 151, y1: 54, x2: 169, y2: 54, stroke: "#ffffff", strokeWidth: 4 }),
+                        h("text", { x: 160, y: 38, textAnchor: "middle", fill: "#0f172a", fontSize: 15, fontWeight: 900 }, "Ich muss hier raus!"),
+                        h("rect", { x: 34, y: 76, width: 252, height: 84, rx: 14, fill: "#eab308", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("rect", { x: 34, y: 124, width: 252, height: 14, fill: "#ca8a04" }),
+                        h("rect", { x: 52, y: 88, width: 52, height: 34, rx: 6, fill: "#38bdf8", stroke: "#0f172a", strokeWidth: 2 }),
+                        h("rect", { x: 118, y: 88, width: 84, height: 34, rx: 6, fill: "#bae6fd", stroke: "#0f172a", strokeWidth: 2.5 }),
+                        h("rect", { x: 216, y: 88, width: 52, height: 34, rx: 6, fill: "#38bdf8", stroke: "#0f172a", strokeWidth: 2 }),
+                        h("circle", { cx: 160, cy: 103, r: 11, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 2 }),
+                        h("path", { d: "M149,101 Q160,88 171,101 Q164,95 149,101 Z", fill: "#451a03" }),
+                        h("circle", { cx: 156, cy: 102, r: 1.5, fill: "#0f172a" }),
+                        h("circle", { cx: 164, cy: 102, r: 1.5, fill: "#0f172a" }),
+                        h("path", { d: "M156,108 Q160,111 164,108", fill: "none", stroke: "#0f172a", strokeWidth: 1.8, strokeLinecap: "round" }),
+                        h("rect", { x: 149, y: 114, width: 22, height: 8, rx: 3, fill: "#ef4444" }),
+                        h("circle", { cx: 88, cy: 162, r: 16, fill: "#0f172a" }),
+                        h("circle", { cx: 88, cy: 162, r: 7, fill: "#cbd5e1" }),
+                        h("circle", { cx: 232, cy: 162, r: 16, fill: "#0f172a" }),
+                        h("circle", { cx: 232, cy: 162, r: 7, fill: "#cbd5e1" }),
+                        h("rect", { x: 278, y: 136, width: 8, height: 12, rx: 3, fill: "#fef08a" })
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-sm"
+                        },
+                        currentOverlay.confirmLabel || "Bestätigen"
+                      )
+                    )
+                  )
+                : currentOverlay && currentOverlay.type === "fluch"
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-40" },
+                    h(
+                      "div",
+                      { className: "bg-slate-900 border-2 border-rose-500 rounded-2xl p-5 max-w-sm w-full text-center space-y-4 shadow-2xl" },
+                      h(
+                        "svg",
+                        { viewBox: "0 0 320 200", className: "w-full h-auto mx-auto rounded-xl bg-slate-950 border border-slate-700" },
+                        h("rect", { x: 74, y: 12, width: 172, height: 42, rx: 14, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("polygon", { points: "152,54 168,54 158,69", fill: "#ffffff", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("line", { x1: 151, y1: 54, x2: 169, y2: 54, stroke: "#ffffff", strokeWidth: 4 }),
+                        h("text", { x: 160, y: 38, textAnchor: "middle", fill: "#0f172a", fontSize: 16, fontWeight: 900 }, "Du Hurensohn!"),
+                        h("path", { d: "M104,196 Q160,136 216,196 Z", fill: "#334155", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("circle", { cx: 160, cy: 112, r: 22, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 3 }),
+                        h("path", { d: "M138,108 Q160,84 182,108 Z", fill: "#1e293b" }),
+                        h("circle", { cx: 152, cy: 111, r: 2.2, fill: "#0f172a" }),
+                        h("circle", { cx: 168, cy: 111, r: 2.2, fill: "#0f172a" }),
+                        h("path", { d: "M151,122 L169,122", stroke: "#0f172a", strokeWidth: 2.5, strokeLinecap: "round" }),
+                        h("g", { transform: "translate(200, 108)" },
+                          h("rect", { x: 10, y: 24, width: 28, height: 26, rx: 6, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 2.5 }),
+                          h("rect", { x: 19, y: 0, width: 10, height: 28, rx: 4, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 2.5 }),
+                          h("rect", { x: 10, y: 18, width: 9, height: 12, rx: 3, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 2 }),
+                          h("rect", { x: 29, y: 18, width: 9, height: 12, rx: 3, fill: "#fde68a", stroke: "#0f172a", strokeWidth: 2 })
+                        )
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-2.5 rounded-xl bg-rose-500 text-white font-black text-sm"
+                        },
+                        currentOverlay.confirmLabel || "Bestätigen"
+                      )
+                    )
+                  )
+                : currentOverlay && currentOverlay.type === "uwe"
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/90 flex items-center justify-center p-3 sm:p-6 z-40" },
+                    h(
+                      "div",
+                      { className: "bg-stone-950 border-2 border-amber-500 rounded-3xl p-4 sm:p-6 max-w-2xl w-full max-h-[94vh] overflow-y-auto text-center space-y-4 shadow-2xl" },
+                      h("div", { className: "text-sm sm:text-base font-black text-amber-300" }, currentOverlay.title),
+                      h(
+                        "svg",
+                        { viewBox: "0 0 560 400", className: "w-full h-auto mx-auto rounded-2xl bg-gradient-to-b from-stone-900 via-amber-950/35 to-stone-950 border border-amber-500/40" },
+                        h("rect", { x: 0, y: 318, width: 560, height: 82, fill: "#292524" }),
+                        h("line", { x1: 0, y1: 318, x2: 560, y2: 318, stroke: "#b45309", strokeWidth: 4 }),
+                        currentOverlay.stage === 1
+                          ? h(
+                              "g",
+                              { className: "uwe-sway" },
+                              h("path", { d: "M154,324 Q280,224 406,324 Z", fill: "#1d4ed8", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("rect", { x: 248, y: 212, width: 64, height: 34, rx: 10, fill: "#f4c7a1", stroke: "#0f172a", strokeWidth: 3 }),
+                              h("ellipse", { cx: 280, cy: 162, rx: 58, ry: 66, fill: "#f4c7a1", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("path", { d: "M222,146 Q280,82 338,146 Q312,118 280,124 Q248,118 222,146 Z", fill: "#451a03" }),
+                              h("circle", { cx: 256, cy: 152, r: 8, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                              h("circle", { cx: 256, cy: 153, r: 3.5, fill: "#0f172a" }),
+                              h("circle", { cx: 304, cy: 152, r: 8, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                              h("circle", { cx: 304, cy: 153, r: 3.5, fill: "#0f172a" }),
+                              h("ellipse", { cx: 280, cy: 192, rx: 18, ry: 13, fill: "#7f1d1d", stroke: "#0f172a", strokeWidth: 3 }),
+                              renderVodkaBottle(338, 134, 1.05, -62)
+                            )
+                          : currentOverlay.stage === 2
+                          ? h(
+                              "g",
+                              null,
+                              h("rect", { x: 76, y: 18, width: 408, height: 64, rx: 22, fill: "#fef3c7", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("polygon", { points: "260,82 300,82 280,110", fill: "#fef3c7", stroke: "#0f172a", strokeWidth: 4 }),
+                              h("line", { x1: 261, y1: 82, x2: 299, y2: 82, stroke: "#fef3c7", strokeWidth: 6 }),
+                              h("text", { x: 280, y: 60, textAnchor: "middle", fill: "#0f172a", fontSize: 34, fontWeight: 900 }, "ICH BIN DER UWE!"),
+                              h(
+                                "g",
+                                { className: "uwe-sway" },
+                                h("path", { d: "M154,324 Q280,224 406,324 Z", fill: "#1d4ed8", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("ellipse", { cx: 280, cy: 178, rx: 58, ry: 66, fill: "#f4c7a1", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("path", { d: "M222,162 Q280,98 338,162 Z", fill: "#451a03" }),
+                                h("circle", { cx: 256, cy: 168, r: 8, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                                h("circle", { cx: 256, cy: 168, r: 3.5, fill: "#0f172a" }),
+                                h("circle", { cx: 304, cy: 168, r: 8, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                                h("circle", { cx: 304, cy: 168, r: 3.5, fill: "#0f172a" }),
+                                h("path", { d: "M250,206 Q280,234 310,206 Z", fill: "#991b1b", stroke: "#0f172a", strokeWidth: 3 }),
+                                renderVodkaBottle(168, 224, 0.9, -18),
+                                renderVodkaBottle(392, 224, 0.9, 18)
+                              )
+                            )
+                          : h(
+                              "g",
+                              null,
+                              h(
+                                "g",
+                                { className: "uwe-sway" },
+                                h("path", { d: "M154,324 Q280,224 406,324 Z", fill: "#1d4ed8", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("ellipse", { cx: 280, cy: 176, rx: 58, ry: 66, fill: "#f4c7a1", stroke: "#0f172a", strokeWidth: 4 }),
+                                h("path", { d: "M222,160 Q280,96 338,160 Z", fill: "#451a03" }),
+                                h("circle", { cx: 256, cy: 166, r: 7, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                                h("circle", { cx: 256, cy: 166, r: 3, fill: "#0f172a" }),
+                                h("circle", { cx: 304, cy: 166, r: 7, fill: "#ffffff", stroke: "#0f172a", strokeWidth: 2.5 }),
+                                h("circle", { cx: 304, cy: 166, r: 3, fill: "#0f172a" }),
+                                h("path", { d: "M256,208 Q280,224 304,208", fill: "none", stroke: "#0f172a", strokeWidth: 3.5, strokeLinecap: "round" }),
+                                renderVodkaBottle(392, 212, 1.18, 28)
+                              )
+                            )
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm sm:text-base"
+                        },
+                        currentOverlay.confirmLabel || "Bestätigen"
+                      )
+                    )
+                  )
+                : currentOverlay && currentOverlay.type === "info"
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
+                    h(
+                      "div",
+                      {
+                        className: "bg-slate-900 border-2 rounded-2xl p-5 max-w-sm w-full text-center space-y-4 shadow-2xl",
+                        style: { borderColor: currentOverlay.colorHex || "#f59e0b" }
+                      },
+                      h("h3", { className: "text-lg font-black text-amber-300" }, currentOverlay.title || "Hinweis"),
+                      h("p", { className: "text-sm text-slate-200" }, currentOverlay.message || ""),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: function () {
+                            if (mode === "online" && onlineRole === "client") { sendClientAction({ type: "CONFIRM_OVERLAY" }); return; }
+                            confirmCurrentOverlay();
+                          },
+                          className: "w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-sm"
+                        },
+                        currentOverlay.confirmLabel || "Bestätigen"
                       )
                     )
                   )
                 : null,
 
-              // Target selection for "Du Hurensohn!"
-              fluchTargetSelection
+              // Du Hurensohn! post-spin choice
+              fluchPostSpinChoice && isMyTurn
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
+                    h(
+                      "div",
+                      { className: "bg-slate-900 border-2 border-rose-500 rounded-2xl p-5 max-w-sm w-full text-center space-y-4 shadow-2xl" },
+                      h("h3", { className: "text-lg font-black text-rose-400" }, "🖕 Du Hurensohn! gezogen"),
+                      h("p", { className: "text-sm text-slate-200" }, "Möchtest du den Fluch sofort auf einen Gegner legen oder im Lager behalten?"),
+                      h(
+                        "div",
+                        { className: "flex gap-2" },
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            onClick: function () {
+                              if (mode === "online" && onlineRole === "client") {
+                                sendClientAction({ type: "FLUCH_POST_CHOICE", activateNow: true });
+                                return;
+                              }
+                              setFluchPostSpinChoice(false);
+                              updatePlayer(currentTurn, function (p) {
+                                var lastIdx = p.inventory.map(function (it) { return it.id; }).lastIndexOf("fluch");
+                                if (lastIdx < 0) return p;
+                                return Object.assign({}, p, { inventory: p.inventory.filter(function (_, i) { return i !== lastIdx; }) });
+                              });
+                              setFluchTargetSelection(true);
+                            },
+                            className: "flex-1 py-2.5 rounded-xl bg-rose-500 text-white font-black text-xs sm:text-sm"
+                          },
+                          "Sofort aktivieren"
+                        ),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            onClick: function () {
+                              if (mode === "online" && onlineRole === "client") {
+                                sendClientAction({ type: "FLUCH_POST_CHOICE", activateNow: false });
+                                return;
+                              }
+                              setFluchPostSpinChoice(false);
+                              setBanner("🖕 Du Hurensohn! bleibt im Lager.");
+                            },
+                            className: "flex-1 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs sm:text-sm"
+                          },
+                          "Im Lager behalten"
+                        )
+                      )
+                    )
+                  )
+                : null,
+
+              // Du Hurensohn! target selection modal
+              fluchTargetSelection && isMyTurn
                 ? h(
                     "div",
                     { className: "fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-40" },
                     h(
                       "div",
                       { className: "bg-slate-900 border-2 border-rose-500 rounded-2xl p-5 max-w-sm w-full text-center space-y-3 shadow-2xl" },
-                      h("h3", { className: "text-lg font-black text-rose-400" }, "🖕 Gegner wählen"),
-                      h("p", { className: "text-xs text-slate-300" }, "Der ausgewählte Spieler erhält keine Meldung. Der Effekt löst erst bei seinem nächsten Wurf + Figurenwahl aus."),
+                      h("h3", { className: "text-lg font-black text-rose-400" }, "🖕 Du Hurensohn! – Ziel wählen"),
                       h(
                         "div",
                         { className: "grid grid-cols-1 gap-2" },
                         players.map(function (pl, pIdx) {
-                          var ownerIdx = mode === "online" ? mySeatIndex : currentTurn;
-                          if (pIdx === ownerIdx) return null;
+                          if (pIdx === currentTurn) return null;
                           return h(
                             "button",
                             {
                               key: pl.id, type: "button",
                               onClick: function () {
-                                if (mode === "online" && onlineRole === "guest") {
-                                  sendActionToHost("fluch_target", { targetIdx: pIdx });
-                                  setFluchTargetSelection(false);
+                                if (mode === "online" && onlineRole === "client") {
+                                  sendClientAction({ type: "FLUCH_TARGET", targetIdx: pIdx });
                                   return;
                                 }
                                 setPendingCurses(function (prev) { var copy = Object.assign({}, prev); copy[pIdx] = "fluch"; return copy; });
@@ -4047,73 +4583,83 @@
                               },
                               className: "w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sm font-bold flex items-center justify-between"
                             },
-                            h("span", { className: "flex items-center gap-2" },
-                              h("span", { className: "w-3 h-3 rounded-full", style: { backgroundColor: pl.color.hex } }),
-                              pl.name
-                            ),
-                            h("span", { className: "text-xs text-rose-400" }, "Auswählen")
+                            h("span", null, pl.name),
+                            h("span", { className: "w-3 h-3 rounded-full", style: { backgroundColor: pl.color.hex } })
                           );
                         })
-                      )
-                    )
-                  )
-                : null,
-
-              // Instant extra modal
-              pendingExtra
-                ? h(
-                    "div",
-                    { className: "fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-30" },
-                    h(
-                      "div",
-                      { className: "bg-slate-900 border border-rose-500 rounded-2xl p-5 max-w-sm w-full text-center space-y-3" },
-                      h("h3", { className: "text-lg font-black" }, pendingExtra.icon + " " + pendingExtra.name),
-                      h("p", { className: "text-xs text-slate-300" }, pendingExtra.desc),
+                      ),
                       h(
                         "button",
-                        { type: "button", onClick: function () { useExtra(pendingExtra); }, className: "w-full py-2 rounded-xl bg-rose-500 text-white font-bold" },
-                        "Jetzt aktivieren"
+                        {
+                          type: "button",
+                          onClick: function () { setFluchTargetSelection(false); },
+                          className: "w-full py-2 rounded-xl bg-slate-800 border border-slate-600 text-xs font-bold text-slate-300"
+                        },
+                        "Abbrechen"
                       )
                     )
                   )
                 : null,
 
-              // Strictly private inventory modal ("Tasche")
-              inventoryOpen
+              // Pending non-storable extra modal
+              pendingExtra && isMyTurn
                 ? h(
                     "div",
-                    { className: "fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50 pointer-events-auto" },
+                    { className: "fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-30" },
                     h(
                       "div",
-                      { className: "bg-slate-900 border border-slate-700 rounded-2xl p-4 max-w-sm w-full space-y-3 shadow-2xl pointer-events-auto" },
+                      { className: "bg-slate-900 border border-amber-400 rounded-2xl p-5 max-w-sm w-full text-center space-y-4" },
+                      h("div", { className: "text-4xl" }, pendingExtra.icon),
+                      h("h3", { className: "text-lg font-black text-amber-300" }, pendingExtra.name),
+                      h("p", { className: "text-sm text-slate-300" }, pendingExtra.desc),
+                      h(
+                        "button",
+                        { type: "button", onClick: function () { useExtra(pendingExtra, -1); }, className: "w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-sm" },
+                        "Jetzt einsetzen"
+                      )
+                    )
+                  )
+                : null,
+
+              // Inventory / Tasche modal
+              inventoryOpen && isMyTurn
+                ? h(
+                    "div",
+                    { className: "fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-30" },
+                    h(
+                      "div",
+                      { className: "bg-slate-900 border border-indigo-400 rounded-2xl p-5 max-w-md w-full space-y-3" },
                       h(
                         "div",
                         { className: "flex items-center justify-between" },
-                        h("h3", { className: "font-bold" }, "Tasche – " + (isOnline ? myPlayer.name : activePlayer.name)),
-                        h("button", { type: "button", onClick: function () { setInventoryOpen(false); }, className: "text-slate-400" }, "✕")
+                        h("h3", { className: "text-lg font-black text-indigo-300" }, "Tasche – " + activePlayer.name),
+                        h("button", { type: "button", onClick: function () { setInventoryOpen(false); }, className: "text-slate-400 hover:text-white text-sm" }, "✕")
                       ),
-                      privateInventory.length === 0
-                        ? h("p", { className: "text-xs text-slate-400" }, "Leer.")
+                      activePlayer.inventory.length === 0
+                        ? h("p", { className: "text-sm text-slate-400" }, "Keine Extras eingelagert.")
                         : h(
                             "div",
-                            { className: "space-y-2" },
-                            privateInventory.map(function (item, idx) {
-                              var isPaschBlockedInRound = item.id === "pasch" && typeof item.acquiredRound === "number" && item.acquiredRound === roundCounter;
+                            { className: "space-y-2 max-h-72 overflow-y-auto" },
+                            activePlayer.inventory.map(function (item, i) {
+                              var blockedThisRound = item.id === "pasch" && typeof item.acquiredRound === "number" && item.acquiredRound === roundCounter;
                               return h(
-                                "button",
-                                {
-                                  key: item.id + "-" + idx,
-                                  type: "button",
-                                  disabled: isPaschBlockedInRound,
-                                  onClick: function (ev) {
-                                    if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-                                    setInventoryOpen(false);
-                                    useExtra(item, idx, isOnline ? mySeatIndex : currentTurn);
+                                "div",
+                                { key: item.id + "-" + i, className: "flex items-center justify-between bg-slate-800 border border-slate-700 rounded-xl p-2.5" },
+                                h(
+                                  "div",
+                                  null,
+                                  h("div", { className: "text-sm font-bold" }, item.icon + " " + item.name),
+                                  h("div", { className: "text-xs text-slate-400" }, blockedThisRound ? "Erst ab nächster Runde nutzbar" : item.desc)
+                                ),
+                                h(
+                                  "button",
+                                  {
+                                    type: "button", disabled: blockedThisRound,
+                                    onClick: function () { setInventoryOpen(false); useExtra(item, i); },
+                                    className: "px-3 py-1.5 rounded-lg bg-amber-500 disabled:opacity-40 text-slate-950 font-bold text-xs"
                                   },
-                                  className: "w-full flex items-center justify-between bg-slate-800 hover:bg-slate-700 disabled:opacity-45 px-3 py-2 rounded-xl text-sm cursor-pointer"
-                                },
-                                h("span", null, item.icon + " " + item.name),
-                                h("span", { className: "text-xs text-amber-400" }, isPaschBlockedInRound ? "Nächste Runde" : "Einsetzen")
+                                  "Nutzen"
+                                )
                               );
                             })
                           )
@@ -4124,7 +4670,10 @@
           );
         }
 
-        ReactDOM.createRoot(document.getElementById("root")).render(h(App));
+        var rootEl = document.getElementById("root");
+        if (rootEl && ReactDOM && typeof ReactDOM.createRoot === "function") {
+          ReactDOM.createRoot(rootEl).render(h(App));
+        }
       })();
     </script>
   </body>
