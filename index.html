@@ -16,6 +16,52 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
     <!-- PeerJS (WebRTC) für echten Online-Multiplayer ohne Backend-Server -->
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- Firebase SDK (Firestore) für den Live-Server-Browser -->
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+      import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+      import {
+        getFirestore, doc, setDoc, deleteDoc, collection, onSnapshot, getDocs
+      } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+      window.__MRDNA_FB__ = {
+        ready: false,
+        db: null,
+        auth: null,
+        user: null,
+        appId: typeof __app_id !== "undefined" ? __app_id : "mrdna-github-pages",
+        api: { doc, setDoc, deleteDoc, collection, onSnapshot, getDocs }
+      };
+
+      try {
+        if (typeof __firebase_config !== "undefined" && __firebase_config) {
+          var cfg = typeof __firebase_config === "string" ? JSON.parse(__firebase_config) : __firebase_config;
+          var fbApp = initializeApp(cfg);
+          var fbAuth = getAuth(fbApp);
+          var fbDb = getFirestore(fbApp);
+          window.__MRDNA_FB__.auth = fbAuth;
+          window.__MRDNA_FB__.db = fbDb;
+
+          (async function () {
+            try {
+              if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
+                var cred = await signInWithCustomToken(fbAuth, __initial_auth_token);
+                window.__MRDNA_FB__.user = cred.user;
+              } else {
+                var anon = await signInAnonymously(fbAuth);
+                window.__MRDNA_FB__.user = anon.user;
+              }
+              window.__MRDNA_FB__.ready = true;
+              window.dispatchEvent(new CustomEvent("mrdna-fb-ready"));
+            } catch (authErr) {
+              console.warn("Firebase Auth Fallback:", authErr);
+            }
+          })();
+        }
+      } catch (initErr) {
+        console.warn("Firebase Init Fallback:", initErr);
+      }
+    </script>
     <style>
       html, body, #root {
         height: 100%;
@@ -195,6 +241,22 @@
           return "RAST-" + String(1000 + Math.floor(Math.random() * 9000));
         }
 
+        function getOrCreateClientId() {
+          try {
+            var key = "mrdna_client_id";
+            var existing = window.sessionStorage && window.sessionStorage.getItem(key);
+            if (!existing && window.localStorage) existing = window.localStorage.getItem(key);
+            if (!existing) {
+              existing = "cli-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now().toString(36);
+              if (window.sessionStorage) window.sessionStorage.setItem(key, existing);
+              if (window.localStorage) window.localStorage.setItem(key, existing);
+            }
+            return existing;
+          } catch (e) {
+            return "cli-" + Math.random().toString(36).slice(2, 10);
+          }
+        }
+
         function copyTextFallback(text) {
           try {
             var ta = document.createElement("textarea");
@@ -362,6 +424,7 @@
           return Array.from({ length: count }, function (_, idx) {
             return {
               id: "p-" + idx,
+              ownerId: null,
               name: "Spieler " + (idx + 1),
               color: PLAYER_COLORS[idx],
               ready: false,
@@ -1492,16 +1555,25 @@
           var _phase = useState("lobby"); var phase = _phase[0]; var setPhase = _phase[1];
           var _mode = useState("local"); var mode = _mode[0]; var setMode = _mode[1];
 
-          // PeerJS Online-Multiplayer State
+          // Eindeutige Client-ID pro Gerät/Tab (kein fremdes „Fertig“ markieren im Online-Modus)
+          var myClientIdRef = useRef(getOrCreateClientId());
+          var myClientId = myClientIdRef.current;
+
+          // PeerJS + Firestore Server-Browser State
           var _netRole = useState("none"); var netRole = _netRole[0]; var setNetRole = _netRole[1]; // "none" | "host" | "client"
           var _roomCode = useState(generateRoomCode); var roomCode = _roomCode[0]; var setRoomCode = _roomCode[1];
+          var _roomName = useState("Rast-Runde"); var roomName = _roomName[0]; var setRoomName = _roomName[1];
           var _joinInput = useState(""); var joinInput = _joinInput[0]; var setJoinInput = _joinInput[1];
           var _netStatus = useState("Offline (Lokal)"); var netStatus = _netStatus[0]; var setNetStatus = _netStatus[1];
           var _peerCount = useState(0); var peerCount = _peerCount[0]; var setPeerCount = _peerCount[1];
           var _copied = useState(false); var copied = _copied[0]; var setCopied = _copied[1];
+          var _hostedRooms = useState([]); var hostedRooms = _hostedRooms[0]; var setHostedRooms = _hostedRooms[1];
+          var _fbReady = useState(Boolean(window.__MRDNA_FB__ && window.__MRDNA_FB__.ready)); var fbReady = _fbReady[0]; var setFbReady = _fbReady[1];
+          var _roomsLoading = useState(false); var roomsLoading = _roomsLoading[0]; var setRoomsLoading = _roomsLoading[1];
           var peerRef = useRef(null);
           var connsRef = useRef([]);
           var isApplyingRemoteRef = useRef(false);
+          var heartbeatTimerRef = useRef(null);
 
           var _playerCount = useState(4); var playerCount = _playerCount[0]; var setPlayerCount = _playerCount[1];
           var _players = useState(function () { return createInitialPlayers(4); }); var players = _players[0]; var setPlayers = _players[1];
@@ -1569,7 +1641,119 @@
 
           var activePlayer = players[currentTurn] || players[0];
           var takenColors = useMemo(function () { return new Set(players.map(function (p) { return p.color.id; })); }, [players]);
-          var allReady = players.length >= 2 && players.every(function (p) { return p.ready; });
+          var joinedOnlinePlayers = useMemo(function () {
+            if (mode !== "online") return players;
+            return players.filter(function (p) { return Boolean(p.ownerId); });
+          }, [mode, players]);
+          var allReady = mode === "online"
+            ? (joinedOnlinePlayers.length >= 2 && joinedOnlinePlayers.every(function (p) { return p.ready; }))
+            : (players.length >= 2 && players.every(function (p) { return p.ready; }));
+
+          // Firestore readiness listener
+          useEffect(function () {
+            function onFbReady() { setFbReady(true); }
+            window.addEventListener("mrdna-fb-ready", onFbReady);
+            return function () { window.removeEventListener("mrdna-fb-ready", onFbReady); };
+          }, []);
+
+          function getRoomDocRef(code) {
+            var fb = window.__MRDNA_FB__;
+            if (!fb || !fb.ready || !fb.user || !fb.db) return null;
+            return fb.api.doc(fb.db, "artifacts", fb.appId, "public", "data", "rooms", code);
+          }
+
+          function getRoomsColRef() {
+            var fb = window.__MRDNA_FB__;
+            if (!fb || !fb.ready || !fb.user || !fb.db) return null;
+            return fb.api.collection(fb.db, "artifacts", fb.appId, "public", "data", "rooms");
+          }
+
+          function publishRoomEntry(overrideStatus, overridePlayers) {
+            if (mode !== "online" || netRole !== "host") return;
+            var docRef = getRoomDocRef(roomCode);
+            if (!docRef) return;
+            var list = overridePlayers || players;
+            var activeCount = list.filter(function (p) { return Boolean(p.ownerId); }).length || 1;
+            var hostPlayer = list[0];
+            var fb = window.__MRDNA_FB__;
+            fb.api.setDoc(docRef, {
+              code: roomCode,
+              name: (roomName || "Rast-Runde").trim(),
+              hostName: (hostPlayer && hostPlayer.name) || "Host",
+              hostId: myClientId,
+              playerCount: activeCount,
+              maxPlayers: playerCount,
+              status: overrideStatus || (phase === "playing" ? "Läuft" : "Lobby"),
+              updatedAt: Date.now()
+            }).catch(function () {});
+          }
+
+          function removeRoomEntry() {
+            var docRef = getRoomDocRef(roomCode);
+            if (!docRef) return;
+            window.__MRDNA_FB__.api.deleteDoc(docRef).catch(function () {});
+          }
+
+          function refreshRoomsList() {
+            var colRef = getRoomsColRef();
+            if (!colRef) return;
+            setRoomsLoading(true);
+            window.__MRDNA_FB__.api.getDocs(colRef).then(function (snap) {
+              var now = Date.now();
+              var rows = [];
+              snap.forEach(function (d) {
+                var data = d.data();
+                if (data && data.code && now - (data.updatedAt || 0) < 90000) {
+                  rows.push(data);
+                }
+              });
+              rows.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+              setHostedRooms(rows);
+              setRoomsLoading(false);
+            }).catch(function () {
+              setRoomsLoading(false);
+            });
+          }
+
+          // Live Server-Browser Subscription
+          useEffect(function () {
+            if (mode !== "online") return;
+            var colRef = getRoomsColRef();
+            if (!colRef) return;
+            var unsub = window.__MRDNA_FB__.api.onSnapshot(
+              colRef,
+              function (snap) {
+                var now = Date.now();
+                var rows = [];
+                snap.forEach(function (d) {
+                  var data = d.data();
+                  if (data && data.code && now - (data.updatedAt || 0) < 90000) {
+                    rows.push(data);
+                  }
+                });
+                rows.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+                setHostedRooms(rows);
+              },
+              function () {}
+            );
+            return function () { if (typeof unsub === "function") unsub(); };
+          }, [mode, fbReady]);
+
+          // Host Heartbeat alle 15 Sekunden
+          useEffect(function () {
+            if (mode !== "online" || netRole !== "host") {
+              if (heartbeatTimerRef.current) { clearInterval(heartbeatTimerRef.current); heartbeatTimerRef.current = null; }
+              return;
+            }
+            publishRoomEntry();
+            heartbeatTimerRef.current = setInterval(function () { publishRoomEntry(); }, 15000);
+            function onUnload() { removeRoomEntry(); }
+            window.addEventListener("beforeunload", onUnload);
+            return function () {
+              window.removeEventListener("beforeunload", onUnload);
+              if (heartbeatTimerRef.current) { clearInterval(heartbeatTimerRef.current); heartbeatTimerRef.current = null; }
+            };
+          }, [mode, netRole, roomCode, roomName, playerCount, phase, players, fbReady]);
 
           // PeerJS Synchronisation (Host sendet State an alle Clients)
           function broadcastSnapshot() {
@@ -1628,6 +1812,8 @@
           }
 
           function cleanupPeer() {
+            if (netRole === "host") removeRoomEntry();
+            if (heartbeatTimerRef.current) { clearInterval(heartbeatTimerRef.current); heartbeatTimerRef.current = null; }
             try {
               connsRef.current.forEach(function (c) { try { c.close(); } catch (e) {} });
               connsRef.current = [];
@@ -1652,6 +1838,13 @@
             peer.on("open", function () {
               setNetRole("host");
               setNetStatus("Host aktiv – Code teilen: " + code);
+              setPlayers(function (prev) {
+                var next = prev.map(function (pl, i) {
+                  return i === 0 ? Object.assign({}, pl, { ownerId: myClientId }) : Object.assign({}, pl, { ownerId: null, ready: false });
+                });
+                publishRoomEntry("Lobby", next);
+                return next;
+              });
             });
             peer.on("connection", function (conn) {
               connsRef.current.push(conn);
@@ -1660,7 +1853,38 @@
                 broadcastSnapshot();
               });
               conn.on("data", function (data) {
-                if (data && data.type === "STATE_SYNC" && data.state) {
+                if (!data) return;
+                if (data.type === "CLAIM_SLOT" && data.clientId) {
+                  setPlayers(function (prev) {
+                    var alreadyIdx = prev.findIndex(function (p) { return p.ownerId === data.clientId; });
+                    if (alreadyIdx >= 0) return prev;
+                    var freeIdx = prev.findIndex(function (p) { return !p.ownerId; });
+                    if (freeIdx < 0) return prev;
+                    var updated = prev.map(function (pl, idx) {
+                      return idx === freeIdx ? Object.assign({}, pl, { ownerId: data.clientId, ready: false }) : pl;
+                    });
+                    setTimeout(function () { broadcastSnapshot(); publishRoomEntry("Lobby", updated); }, 10);
+                    return updated;
+                  });
+                } else if (data.type === "UPDATE_SLOT" && data.clientId) {
+                  setPlayers(function (prev) {
+                    var updated = prev.map(function (pl) {
+                      if (pl.ownerId !== data.clientId) return pl;
+                      return Object.assign({}, pl, data.patch || {});
+                    });
+                    setTimeout(function () { broadcastSnapshot(); publishRoomEntry(undefined, updated); }, 10);
+                    return updated;
+                  });
+                } else if (data.type === "LEAVE_SLOT" && data.clientId) {
+                  setPlayers(function (prev) {
+                    var updated = prev.map(function (pl) {
+                      if (pl.ownerId !== data.clientId) return pl;
+                      return Object.assign({}, pl, { ownerId: null, ready: false });
+                    });
+                    setTimeout(function () { broadcastSnapshot(); publishRoomEntry(undefined, updated); }, 10);
+                    return updated;
+                  });
+                } else if (data.type === "STATE_SYNC" && data.state) {
                   applyRemoteSnapshot(data.state);
                   connsRef.current.forEach(function (other) {
                     if (other !== conn && other.open) { try { other.send(data); } catch (e) {} }
@@ -1677,14 +1901,22 @@
             });
           }
 
-          function joinOnlineRoom() {
-            var code = (joinInput || "").trim().toUpperCase();
+          function sendToHost(payload) {
+            if (netRole !== "client" || connsRef.current.length === 0) return;
+            try {
+              if (connsRef.current[0] && connsRef.current[0].open) connsRef.current[0].send(payload);
+            } catch (e) {}
+          }
+
+          function joinOnlineRoom(explicitCode) {
+            var code = (explicitCode || joinInput || "").trim().toUpperCase();
             if (!code) { setNetStatus("Bitte Raum-Code eingeben!"); return; }
             if (typeof window.Peer !== "function") {
               setNetStatus("PeerJS konnte nicht geladen werden.");
               return;
             }
             cleanupPeer();
+            setJoinInput(code);
             setNetStatus("Trete " + code + " bei…");
             var peer = new window.Peer();
             peerRef.current = peer;
@@ -1697,6 +1929,7 @@
                 setNetRole("client");
                 setPeerCount(1);
                 setNetStatus("Verbunden mit " + code + " ✓");
+                conn.send({ type: "CLAIM_SLOT", clientId: myClientId });
               });
               conn.on("data", function (data) {
                 if (data && data.type === "STATE_SYNC" && data.state) {
@@ -1738,7 +1971,18 @@
 
           function updatePlayer(playerIdx, updater) {
             setPlayers(function (prev) {
-              return prev.map(function (pl, idx) { return idx === playerIdx ? updater(pl) : pl; });
+              var next = prev.map(function (pl, idx) { return idx === playerIdx ? updater(pl) : pl; });
+              if (mode === "online" && netRole === "client") {
+                var target = next[playerIdx];
+                if (target && target.ownerId === myClientId) {
+                  sendToHost({
+                    type: "UPDATE_SLOT",
+                    clientId: myClientId,
+                    patch: { name: target.name, color: target.color, ready: target.ready }
+                  });
+                }
+              }
+              return next;
             });
           }
 
@@ -2325,65 +2569,79 @@
             } else if (extra.id === "fluch") { setFluchTargetSelection(true); return; }
             else if (extra.id === "zuhause") {
               setPendingExtra(null);
-              var hasEnemy = players.some(function (pl, pIdx) { return pIdx !== currentTurn && pl.pawns.some(function (pw) { return pw.zone === "track"; }); });
-              if (!hasEnemy) { setBanner("👩 Keine gegnerische Figur auf dem Brett!"); return; }
-              setZuhauseTargetSelection(true); setBanner("Wähle eine gegnerische Figur auf dem Spielfeld!"); return;
+              setZuhauseTargetSelection(true);
+              setBanner("👩 Ab jetzt bleibst du zuhause! Tippe eine gegnerische Figur auf dem Brett an.");
+              return;
             } else if (extra.id === "arsch") {
-              setPendingExtra(null); setArschTargetSelection(true); setBanner("🩺 In dein Arsch! Gegner wählen."); return;
-            } else if (extra.id === "uwe") { enqueueUweOverlays(); return; }
-            setPendingExtra(null);
+              setPendingExtra(null);
+              setArschTargetSelection(true);
+              setBanner("🩺 In dein Arsch! Wähle einen Gegner.");
+              return;
+            } else if (extra.id === "uwe") {
+              setPendingExtra(null);
+              enqueueUweOverlays();
+              return;
+            }
           }
 
           if (phase === "lobby") {
             return h(
               "div",
-              { className: "min-h-screen w-full bg-slate-950 text-white flex items-center justify-center p-3 sm:p-5 overflow-y-auto" },
+              { className: "min-h-screen w-full bg-slate-950 text-white p-3 sm:p-6 flex items-start justify-center overflow-y-auto" },
               h(
                 "div",
-                { className: "max-w-lg w-full mx-auto max-h-[95vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl" },
-                h(
-                  "div",
-                  { className: "flex items-center justify-between gap-2" },
-                  h("h1", { className: "text-lg sm:text-xl font-black text-amber-400" }, "Mensch rast doch nicht aus!"),
-                  h("span", { className: "text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-300 font-mono" }, roomCode)
-                ),
+                { className: "w-full max-w-2xl bg-slate-900/95 border border-slate-700 rounded-2xl p-4 sm:p-6 space-y-4 shadow-2xl" },
                 h(
                   "div",
                   { className: "flex flex-wrap items-center justify-between gap-2" },
                   h(
                     "div",
-                    { className: "flex flex-wrap gap-2" },
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        onClick: function () { setMode("local"); cleanupPeer(); setNetStatus("Offline (Lokal)"); },
-                        className: "px-3 py-1.5 rounded-xl text-xs font-bold " + (mode === "local" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300")
-                      },
-                      "Lokal (Hotseat)"
-                    ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        onClick: function () { setMode("online"); setNetStatus("Bereit zum Verbinden"); },
-                        className: "px-3 py-1.5 rounded-xl text-xs font-bold " + (mode === "online" ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-300")
-                      },
-                      "Online (PeerJS)"
-                    )
+                    null,
+                    h("h1", { className: "text-xl sm:text-2xl font-black text-amber-400" }, "Mensch rast doch nicht aus!"),
+                    h("p", { className: "text-xs text-slate-400" }, "2–8 Spieler · 3D-Brett · Online & Lokal")
                   ),
                   h(
                     "button",
                     {
                       type: "button",
                       onClick: quickStartDemo,
-                      className: "px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow"
+                      className: "px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm shadow"
                     },
                     "Schnell öffnen ▶"
                   )
                 ),
+                h(
+                  "div",
+                  { className: "grid grid-cols-2 gap-2 bg-slate-800/80 p-1 rounded-xl border border-slate-700" },
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: function () {
+                        cleanupPeer();
+                        setMode("local");
+                        setNetStatus("Offline (Lokal)");
+                      },
+                      className: "py-2 rounded-lg text-xs sm:text-sm font-bold transition " + (mode === "local" ? "bg-amber-500 text-slate-950" : "text-slate-300 hover:bg-slate-700")
+                    },
+                    "🏠 Lokal"
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: function () {
+                        setMode("online");
+                        setNetStatus("Online-Modus bereit – Raum hosten oder beitreten");
+                        refreshRoomsList();
+                      },
+                      className: "py-2 rounded-lg text-xs sm:text-sm font-bold transition " + (mode === "online" ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-700")
+                    },
+                    "🌐 Online (PeerJS)"
+                  )
+                ),
 
-                // PeerJS Online-Multiplayer Panel
+                // PeerJS Online-Multiplayer Panel + Server-Browser
                 mode === "online"
                   ? h(
                       "div",
@@ -2397,6 +2655,13 @@
                       h(
                         "div",
                         { className: "flex flex-wrap items-center gap-2" },
+                        h("input", {
+                          type: "text",
+                          placeholder: "Raumname (z. B. Freitagabend)",
+                          value: roomName,
+                          onChange: function (ev) { setRoomName(ev.target.value); },
+                          className: "flex-1 min-w-[140px] bg-slate-900 border border-slate-600 rounded-lg px-2.5 py-1.5 text-white"
+                        }),
                         h(
                           "button",
                           {
@@ -2418,6 +2683,58 @@
                           copied ? "Kopiert ✓" : "📋 " + roomCode
                         )
                       ),
+                      // Sichtbare Liste der gehosteten Räume (Server-Browser)
+                      h(
+                        "div",
+                        { className: "pt-2 border-t border-slate-700 space-y-1.5" },
+                        h(
+                          "div",
+                          { className: "flex items-center justify-between" },
+                          h("span", { className: "font-bold text-slate-200" }, "📡 Öffentliche / Gehostete Räume"),
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              onClick: refreshRoomsList,
+                              className: "px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold"
+                            },
+                            roomsLoading ? "…" : "↻ Aktualisieren"
+                          )
+                        ),
+                        !fbReady
+                          ? h("p", { className: "text-slate-400 text-[11px]" }, "Server-Browser lädt oder nicht verbunden – direkter Beitritt per Code unten möglich.")
+                          : hostedRooms.length === 0
+                          ? h("p", { className: "text-slate-400 text-[11px]" }, "Aktuell keine offenen Räume. Starte selbst einen mit „Raum hosten“.")
+                          : h(
+                              "div",
+                              { className: "space-y-1.5 max-h-40 overflow-y-auto" },
+                              hostedRooms.map(function (rm) {
+                                return h(
+                                  "div",
+                                  {
+                                    key: rm.code,
+                                    className: "flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700 rounded-lg px-2.5 py-1.5"
+                                  },
+                                  h(
+                                    "div",
+                                    { className: "min-w-0" },
+                                    h("div", { className: "font-bold text-white truncate" }, rm.name + " (" + rm.code + ")"),
+                                    h("div", { className: "text-[11px] text-slate-400" }, "Host: " + rm.hostName + " · " + rm.playerCount + "/" + rm.maxPlayers + " · " + rm.status)
+                                  ),
+                                  h(
+                                    "button",
+                                    {
+                                      type: "button",
+                                      disabled: rm.status !== "Lobby" || rm.playerCount >= rm.maxPlayers,
+                                      onClick: function () { joinOnlineRoom(rm.code); },
+                                      className: "px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold shrink-0"
+                                    },
+                                    "Beitreten ▶"
+                                  )
+                                );
+                              })
+                            )
+                      ),
                       h(
                         "div",
                         { className: "flex items-center gap-2 pt-1 border-t border-slate-700" },
@@ -2432,7 +2749,7 @@
                           "button",
                           {
                             type: "button",
-                            onClick: joinOnlineRoom,
+                            onClick: function () { joinOnlineRoom(); },
                             className: "px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
                           },
                           "Beitreten"
@@ -2465,9 +2782,14 @@
                   "div",
                   { className: "space-y-2.5" },
                   players.map(function (p, idx) {
+                    var isOnlineLocked = mode === "online" && netRole !== "none" && p.ownerId !== myClientId;
+                    var isMySlot = mode === "online" && p.ownerId === myClientId;
                     return h(
                       "div",
-                      { key: p.id, className: "bg-slate-800/70 border border-slate-700 rounded-xl p-2.5 space-y-2" },
+                      {
+                        key: p.id,
+                        className: "bg-slate-800/70 border rounded-xl p-2.5 space-y-2 " + (isMySlot ? "border-amber-400" : "border-slate-700")
+                      },
                       h(
                         "div",
                         { className: "flex items-center justify-between gap-2" },
@@ -2476,26 +2798,30 @@
                           { className: "flex items-center gap-2 flex-1 min-w-0" },
                           h("span", { className: "w-3.5 h-3.5 rounded-full shrink-0", style: { backgroundColor: p.color.hex } }),
                           h("input", {
-                            type: "text", value: p.name,
+                            type: "text",
+                            value: p.name,
+                            disabled: isOnlineLocked,
                             onChange: function (ev) { var val = ev.target.value; updatePlayer(idx, function (pl) { return Object.assign({}, pl, { name: val }); }); },
-                            className: "bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold text-white w-full min-w-0"
-                          })
+                            className: "bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold text-white w-full min-w-0 disabled:opacity-60 disabled:cursor-not-allowed"
+                          }),
+                          isMySlot ? h("span", { className: "text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold shrink-0" }, "Du") : null
                         ),
                         h(
                           "button",
                           {
                             type: "button",
+                            disabled: isOnlineLocked,
                             onClick: function () { updatePlayer(idx, function (pl) { return Object.assign({}, pl, { ready: !pl.ready }); }); },
-                            className: "px-3 py-1 rounded-lg text-xs font-bold shrink-0 " + (p.ready ? "bg-emerald-500 text-slate-950" : "bg-slate-700 text-slate-200")
+                            className: "px-3 py-1 rounded-lg text-xs font-bold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed " + (p.ready ? "bg-emerald-500 text-slate-950" : "bg-slate-700 text-slate-200")
                           },
-                          p.ready ? "Fertig ✓" : "Fertig"
+                          p.ready ? "✅ Fertig" : (mode === "online" && !p.ownerId ? "Frei" : "⏳ Wartet")
                         )
                       ),
                       h(
                         "div",
                         { className: "flex flex-wrap gap-1.5" },
                         PLAYER_COLORS.map(function (col) {
-                          var disabled = takenColors.has(col.id) && p.color.id !== col.id;
+                          var disabled = isOnlineLocked || (takenColors.has(col.id) && p.color.id !== col.id);
                           return h(
                             "button",
                             {
@@ -2514,10 +2840,12 @@
                 h(
                   "button",
                   {
-                    type: "button", disabled: !allReady, onClick: startGame,
+                    type: "button",
+                    disabled: !allReady || (mode === "online" && netRole === "client"),
+                    onClick: startGame,
                     className: "w-full py-2.5 rounded-xl bg-amber-500 disabled:opacity-40 text-slate-950 font-black text-sm"
                   },
-                  "Spiel starten"
+                  mode === "online" && netRole === "client" ? "Warte auf Host-Start…" : "Spiel starten"
                 )
               )
             );
